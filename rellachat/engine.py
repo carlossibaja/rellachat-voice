@@ -38,7 +38,12 @@ from pipecat.turns.user_start.min_words_user_turn_start_strategy import (
 )
 from pipecat.turns.user_turn_strategies import UserTurnStrategies
 
-from rellachat.config import ENGINE_CASCADE, ENGINE_OPENAI_REALTIME, Settings
+from rellachat.config import (
+    DEFAULT_OPENAI_REALTIME_EAGERNESS,
+    ENGINE_CASCADE,
+    ENGINE_OPENAI_REALTIME,
+    Settings,
+)
 from rellachat.usage import CallUsage, SttAudioMeter
 
 # Cascade: Cartesia STT works on 16 kHz. OpenAI Realtime takes 24 kHz PCM, so the transports
@@ -179,7 +184,9 @@ def build_cascade(
     )
 
 
-def realtime_session_properties(language: Language) -> SessionProperties:
+def realtime_session_properties(
+    language: Language, eagerness: str = DEFAULT_OPENAI_REALTIME_EAGERNESS
+) -> SessionProperties:
     """Text-only replies, semantic VAD for the end of turn, and the caller's transcript."""
     return SessionProperties(
         audio=AudioConfiguration(
@@ -188,7 +195,7 @@ def realtime_session_properties(language: Language) -> SessionProperties:
                     model=OPENAI_REALTIME_WHISPER_MODEL,
                     language=iso_language(language.value),
                 ),
-                turn_detection=SemanticTurnDetection(),
+                turn_detection=SemanticTurnDetection(eagerness=eagerness),
             )
         ),
         # Cartesia speaks: OpenAI never produces audio
@@ -207,7 +214,9 @@ def build_openai_realtime(
         settings=OpenAIRealtimeLLMService.Settings(
             model=settings.openai_realtime_model,
             system_instruction=system_prompt,
-            session_properties=realtime_session_properties(language),
+            session_properties=realtime_session_properties(
+                language, settings.openai_realtime_eagerness
+            ),
         ),
     )
     return VoiceEngine(

@@ -44,6 +44,7 @@ To run it in Docker on a server, see [Docker / deploy](#docker--deploy).
 | `VOICE_ENGINE` | `cascade` | `cascade` (Cartesia STT → Claude → Cartesia TTS) or `openai_realtime` (OpenAI Realtime → Cartesia TTS). See [Voice engines](#voice-engines). Unknown values fall back to `cascade` with a warning |
 | `OPENAI_API_KEY` | — | Required with `VOICE_ENGINE=openai_realtime`: without it the server logs the error and exits at startup |
 | `OPENAI_REALTIME_MODEL` | `gpt-realtime-2.1` | OpenAI Realtime model for `openai_realtime` |
+| `OPENAI_REALTIME_EAGERNESS` | `high` | How soon OpenAI decides the caller finished speaking: `high` (answers fastest), `medium`, `low` (waits longest) or `auto` (OpenAI default, can wait seconds) |
 | `NOISE_FILTER` | `all` | RNNoise on the caller's audio: `all` (WhatsApp and phone), `whatsapp` (WhatsApp and browser tests only) or `off`. With `openai_realtime`, phone calls never get it |
 
 ## Docker / deploy

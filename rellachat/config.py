@@ -29,6 +29,10 @@ ENGINE_CASCADE = "cascade"
 ENGINE_OPENAI_REALTIME = "openai_realtime"
 VOICE_ENGINES = frozenset({ENGINE_CASCADE, ENGINE_OPENAI_REALTIME})
 DEFAULT_OPENAI_REALTIME_MODEL = "gpt-realtime-2.1"
+# How soon OpenAI's semantic VAD ends the caller's turn: "auto" (OpenAI's default) waits seconds when unsure
+# the caller finished, which felt slow on calls; "high" answers as soon as the thought sounds complete
+REALTIME_EAGERNESS_LEVELS = frozenset({"low", "medium", "high", "auto"})
+DEFAULT_OPENAI_REALTIME_EAGERNESS = "high"
 # RNNoise on the caller's audio: "all" (WhatsApp and phone, the default), "whatsapp" or "off"
 NOISE_FILTER_MODES = frozenset({"off", "whatsapp", "all"})
 DEFAULT_NOISE_FILTER = "all"
@@ -106,6 +110,7 @@ class Settings:
     voice_engine: str = ENGINE_CASCADE
     openai_api_key: str = ""
     openai_realtime_model: str = DEFAULT_OPENAI_REALTIME_MODEL
+    openai_realtime_eagerness: str = DEFAULT_OPENAI_REALTIME_EAGERNESS
     noise_filter: str = DEFAULT_NOISE_FILTER
 
     @property
@@ -145,6 +150,12 @@ class Settings:
             openai_api_key=(os.getenv("OPENAI_API_KEY") or "").strip(),
             openai_realtime_model=(os.getenv("OPENAI_REALTIME_MODEL") or "").strip()
             or DEFAULT_OPENAI_REALTIME_MODEL,
+            openai_realtime_eagerness=parse_choice(
+                "OPENAI_REALTIME_EAGERNESS",
+                os.getenv("OPENAI_REALTIME_EAGERNESS"),
+                REALTIME_EAGERNESS_LEVELS,
+                DEFAULT_OPENAI_REALTIME_EAGERNESS,
+            ),
             noise_filter=parse_choice(
                 "NOISE_FILTER", os.getenv("NOISE_FILTER"), NOISE_FILTER_MODES, DEFAULT_NOISE_FILTER
             ),

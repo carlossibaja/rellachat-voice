@@ -35,7 +35,13 @@ from rellachat.phone import PhoneVoiceCall, TelnyxStart, build_serializer, phone
 from rellachat.prompts import CALL_STARTED_MARKER, OUTBOUND_CALL_STARTED_MARKER
 from rellachat.usage import CallUsage, SttAudioMeter
 
-ENGINE_ENV = ("VOICE_ENGINE", "OPENAI_API_KEY", "OPENAI_REALTIME_MODEL", "NOISE_FILTER")
+ENGINE_ENV = (
+    "VOICE_ENGINE",
+    "OPENAI_API_KEY",
+    "OPENAI_REALTIME_MODEL",
+    "OPENAI_REALTIME_EAGERNESS",
+    "NOISE_FILTER",
+)
 
 
 def realtime_settings(**overrides) -> Settings:
@@ -108,6 +114,23 @@ def test_voice_engine_selects_openai_realtime_with_its_model(clean_env):
 
     clean_env.setenv("OPENAI_REALTIME_MODEL", "gpt-realtime-mini")
     assert Settings.from_env().openai_realtime_model == "gpt-realtime-mini"
+
+
+def test_realtime_answers_eagerly_by_default_and_the_eagerness_is_configurable(clean_env):
+    # "auto" (OpenAI's default) waits seconds when unsure the caller finished: calls felt slow
+    assert Settings.from_env().openai_realtime_eagerness == "high"
+    assert (
+        engine_for(
+            realtime_settings()
+        ).llm._settings.session_properties.audio.input.turn_detection.eagerness
+        == "high"
+    )
+
+    clean_env.setenv("OPENAI_REALTIME_EAGERNESS", "Medium")
+    assert Settings.from_env().openai_realtime_eagerness == "medium"
+
+    clean_env.setenv("OPENAI_REALTIME_EAGERNESS", "instant")
+    assert Settings.from_env().openai_realtime_eagerness == "high"
 
 
 def test_an_unknown_engine_or_noise_filter_falls_back_to_the_defaults(clean_env):
