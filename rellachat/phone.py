@@ -23,7 +23,8 @@ from pipecat.transports.websocket.fastapi import (
     FastAPIWebsocketTransport,
 )
 
-from rellachat.bot import VoiceCall, caller_audio_filter
+from rellachat.bot import VoiceCall
+from rellachat.engine import TRANSPORT_PHONE
 from rellachat.models import AgentConfig, PhonePrepareRequest
 from rellachat.prompts import MESSAGING_TOOLS
 
@@ -195,7 +196,8 @@ class PhoneVoiceCall(VoiceCall):
             params=FastAPIWebsocketParams(
                 audio_in_enabled=True,
                 audio_out_enabled=True,
-                audio_in_filter=caller_audio_filter(),
+                # Never with OpenAI Realtime (see noise_filter_applies)
+                audio_in_filter=self._caller_audio_filter(TRANSPORT_PHONE),
                 add_wav_header=False,
                 serializer=self.serializer,
                 # Telnyx sends no Origin; the one-time token already authorized this socket

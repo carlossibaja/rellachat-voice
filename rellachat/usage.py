@@ -17,6 +17,14 @@ Sources:
 * STT seconds: counted by ``SttAudioMeter`` from the caller audio frames that
   reach the STT (see ``add_input_audio``).
 
+With ``VOICE_ENGINE=openai_realtime`` the LLM entry is the OpenAI Realtime model
+(``response.done`` usage). OpenAI's ``input_tokens`` include the cached ones, so
+they are reported net of ``cache_read_input_tokens``, like Anthropic's. Its audio
+tokens are part of those counts; they are also reported apart, as
+``input_audio_tokens`` / ``output_audio_tokens``, only when there are any. There
+is no Cartesia STT in that engine, so ``stt_seconds`` stays 0; OpenAI's input
+transcription is billed by OpenAI and not reported separately.
+
 Collecting usage must never break a call: every method swallows bad data.
 """
 
@@ -35,6 +43,13 @@ TOKEN_FIELDS = (
     "cache_read_input_tokens",
     "cache_creation_input_tokens",
 )
+# Reported only when non-zero (OpenAI Realtime); already included in the token counts above
+AUDIO_TOKEN_FIELDS = ("input_audio_tokens", "output_audio_tokens")
+
+
+def counts_cache_in_input(model: str | None) -> bool:
+    """OpenAI models count cached tokens inside ``input_tokens``; Anthropic does not."""
+    return bool(model) and model.startswith("gpt")
 
 
 def _count(value: Any) -> int:
@@ -50,6 +65,7 @@ class CallUsage:
     def __init__(self, default_model: str | None = None):
         self.default_model = default_model
         self._llm: dict[str, dict[str, int]] = {}
+        self._llm_audio: dict[str, dict[str, int]] = {}
         self._stt_seconds = 0.0
         self._tts_characters = 0
 
@@ -80,17 +96,35 @@ class CallUsage:
         try:
             if isinstance(data, LLMUsageMetricsData):
                 tokens = data.value
+                input_tokens = _count(tokens.prompt_tokens)
+                cache_read = _count(tokens.cache_read_input_tokens)
+                if counts_cache_in_input(data.model):
+                    input_tokens = max(input_tokens - cache_read, 0)
                 self.add_llm(
                     data.model,
-                    input_tokens=tokens.prompt_tokens,
+                    input_tokens=input_tokens,
                     output_tokens=tokens.completion_tokens,
-                    cache_read_input_tokens=tokens.cache_read_input_tokens,
+                    cache_read_input_tokens=cache_read,
                     cache_creation_input_tokens=tokens.cache_creation_input_tokens,
+                )
+                self._add_audio_tokens(
+                    data.model,
+                    input_audio_tokens=getattr(tokens, "input_audio_tokens", 0),
+                    output_audio_tokens=getattr(tokens, "output_audio_tokens", 0),
                 )
             elif isinstance(data, TTSUsageMetricsData):
                 self._tts_characters += _count(data.value)
         except Exception as e:
             logger.debug(f"Ignoring usage metric {data!r}: {e}")
+
+    def _add_audio_tokens(self, model: str | None, **counts: Any) -> None:
+        counts = {field: _count(value) for field, value in counts.items()}
+        if not any(counts.values()):
+            return
+        name = model or self.default_model or "unknown"
+        totals = self._llm_audio.setdefault(name, dict.fromkeys(AUDIO_TOKEN_FIELDS, 0))
+        for field, value in counts.items():
+            totals[field] += value
 
     def add_anthropic_usage(self, model: str | None, usage: Any) -> None:
         """The ``usage`` of an Anthropic Messages API response (e.g. a summary)."""
@@ -127,7 +161,10 @@ class CallUsage:
 
     def to_payload(self) -> dict[str, Any]:
         return {
-            "llm": [{"model": model, **counts} for model, counts in self._llm.items()],
+            "llm": [
+                {"model": model, **counts, **self._llm_audio.get(model, {})}
+                for model, counts in self._llm.items()
+            ],
             "stt_seconds": round(self._stt_seconds, 3),
             "tts_characters": self._tts_characters,
         }

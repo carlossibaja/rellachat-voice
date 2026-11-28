@@ -315,6 +315,18 @@ def call_started_marker(agent: AgentConfig) -> str:
     return OUTBOUND_CALL_STARTED_MARKER if agent.is_outbound else CALL_STARTED_MARKER
 
 
+def realtime_opening_message(agent: AgentConfig, contact_name: str | None = None) -> str:
+    """First message for OpenAI Realtime: inbound calls ask for the exact greeting.
+
+    The cascade speaks the greeting with TTS, outside the model; a realtime model never sees
+    that text, so it says the greeting itself and keeps it in its conversation.
+    """
+    if agent.is_outbound:
+        return OUTBOUND_CALL_STARTED_MARKER
+    greeting = build_greeting(agent, contact_name)
+    return f"{CALL_STARTED_MARKER} Saluda diciendo exactamente esto y nada más: «{greeting}»"
+
+
 def format_transcript(transcript: list[dict]) -> str:
     """Render transcript entries as plain lines for summarization."""
     labels = {"user": "Cliente", "assistant": "Agente IA", "advisor": "Asesor"}

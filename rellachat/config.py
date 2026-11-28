@@ -23,6 +23,16 @@ DEFAULT_PORT = 7860
 DEFAULT_STT_MODEL = "ink-2"
 DEFAULT_ICE_SERVERS = [IceServer(urls="stun:stun.l.google.com:19302")]
 
+# Voice engines: "cascade" (Cartesia STT -> Claude -> Cartesia TTS) or "openai_realtime"
+# (OpenAI Realtime hears the caller and writes the reply as text -> Cartesia TTS)
+ENGINE_CASCADE = "cascade"
+ENGINE_OPENAI_REALTIME = "openai_realtime"
+VOICE_ENGINES = frozenset({ENGINE_CASCADE, ENGINE_OPENAI_REALTIME})
+DEFAULT_OPENAI_REALTIME_MODEL = "gpt-realtime-2.1"
+# RNNoise on the caller's audio: "all" (WhatsApp and phone, the default), "whatsapp" or "off"
+NOISE_FILTER_MODES = frozenset({"off", "whatsapp", "all"})
+DEFAULT_NOISE_FILTER = "all"
+
 
 def load_env() -> None:
     """Load ``rellachat/.env``, then the repo root ``.env``, without overriding real env vars."""
@@ -64,6 +74,17 @@ def parse_ice_servers(raw: str | None) -> list[IceServer]:
         return list(DEFAULT_ICE_SERVERS)
 
 
+def parse_choice(name: str, raw: str | None, choices: frozenset[str], default: str) -> str:
+    """A lower-cased env value from ``choices``; unset or unknown values fall back to ``default``."""
+    value = (raw or "").strip().lower()
+    if not value:
+        return default
+    if value not in choices:
+        logger.warning(f"Ignoring invalid {name}={raw!r}; using {default!r}")
+        return default
+    return value
+
+
 @dataclass
 class Settings:
     """Service settings resolved from the environment."""
@@ -82,6 +103,21 @@ class Settings:
     # public ``wss://`` base is where Telnyx streams media (the service must be reachable there)
     telnyx_api_key: str = ""
     public_ws_base_url: str = ""
+    voice_engine: str = ENGINE_CASCADE
+    openai_api_key: str = ""
+    openai_realtime_model: str = DEFAULT_OPENAI_REALTIME_MODEL
+    noise_filter: str = DEFAULT_NOISE_FILTER
+
+    @property
+    def uses_openai_realtime(self) -> bool:
+        return self.voice_engine == ENGINE_OPENAI_REALTIME
+
+    def config_errors(self) -> list[str]:
+        """Settings the service cannot run calls without; empty when the config is usable."""
+        errors = []
+        if self.uses_openai_realtime and not self.openai_api_key:
+            errors.append("VOICE_ENGINE=openai_realtime needs OPENAI_API_KEY")
+        return errors
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -103,4 +139,13 @@ class Settings:
             ice_servers=parse_ice_servers(os.getenv("ICE_SERVERS")),
             telnyx_api_key=os.getenv("TELNYX_API_KEY", ""),
             public_ws_base_url=(os.getenv("PUBLIC_WS_BASE_URL") or "").strip().rstrip("/"),
+            voice_engine=parse_choice(
+                "VOICE_ENGINE", os.getenv("VOICE_ENGINE"), VOICE_ENGINES, ENGINE_CASCADE
+            ),
+            openai_api_key=(os.getenv("OPENAI_API_KEY") or "").strip(),
+            openai_realtime_model=(os.getenv("OPENAI_REALTIME_MODEL") or "").strip()
+            or DEFAULT_OPENAI_REALTIME_MODEL,
+            noise_filter=parse_choice(
+                "NOISE_FILTER", os.getenv("NOISE_FILTER"), NOISE_FILTER_MODES, DEFAULT_NOISE_FILTER
+            ),
         )

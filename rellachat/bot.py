@@ -1,4 +1,4 @@
-"""One AI voice call: SmallWebRTC -> Cartesia STT -> Claude -> Cartesia TTS.
+"""One AI voice call: the caller's transport -> the voice engine (``engine.py``) -> Cartesia TTS.
 
 ``VoiceCall`` owns the pipeline for a single call, its transcript, the
 ``transfer_to_advisor`` / ``end_call`` tools, the transfer state machine and
@@ -23,8 +23,6 @@ from loguru import logger
 from pipecat.adapters.llm.schemas.function_schema import FunctionSchema
 from pipecat.adapters.llm.schemas.tools_schema import ToolsSchema
 from pipecat.audio.filters.base_audio_filter import BaseAudioFilter
-from pipecat.audio.vad.silero import SileroVADAnalyzer
-from pipecat.audio.vad.vad_analyzer import VADParams
 from pipecat.frames.frames import (
     EndWorkerFrame,
     FunctionCallResultProperties,
@@ -35,29 +33,26 @@ from pipecat.frames.frames import (
 from pipecat.pipeline.pipeline import Pipeline
 from pipecat.pipeline.worker import PipelineParams, PipelineWorker
 from pipecat.processors.aggregators.llm_context import LLMContext
-from pipecat.processors.aggregators.llm_response_universal import (
-    LLMContextAggregatorPair,
-    LLMUserAggregatorParams,
-)
-from pipecat.services.anthropic.llm import AnthropicLLMService
-from pipecat.services.cartesia.stt import CartesiaSTTService
-from pipecat.services.cartesia.tts import CartesiaTTSService
+from pipecat.processors.aggregators.llm_response_universal import LLMContextAggregatorPair
 from pipecat.services.llm_service import FunctionCallParams
-from pipecat.transcriptions.language import Language
 from pipecat.transports.base_transport import TransportParams
 from pipecat.transports.smallwebrtc.connection import SmallWebRTCConnection
 from pipecat.transports.smallwebrtc.transport import SmallWebRTCTransport
-from pipecat.turns.empty_user_turn import EmptyUserTurnConfig
-from pipecat.turns.user_start.min_words_user_turn_start_strategy import (
-    MinWordsUserTurnStartStrategy,
-)
-from pipecat.turns.user_turn_strategies import UserTurnStrategies
 from pipecat.workers.runner import WorkerRunner
 
 from rellachat.api_client import RellachatApi
 from rellachat.bridge import AdvisorLeg, AudioInjector, CallerAudioGate, CallerMode
 from rellachat.business_tools import function_schemas
 from rellachat.config import Settings
+from rellachat.engine import (
+    AUDIO_OUT_SAMPLE_RATE,
+    CALLER_VAD_PARAMS,  # noqa: F401 (re-exported: tests and callers read it from here)
+    TRANSPORT_WHATSAPP,
+    VoiceEngine,
+    build_engine,
+    noise_filter_applies,
+    to_language,  # noqa: F401 (re-exported)
+)
 from rellachat.models import AdvisorUser, AgentConfig
 from rellachat.outbound import ANSWER_TIMEOUT_SECS
 from rellachat.prompts import (
@@ -67,20 +62,10 @@ from rellachat.prompts import (
     build_greeting,
     build_system_prompt,
     call_started_marker,
+    realtime_opening_message,
 )
 from rellachat.summarizer import summarize_call, summarize_for_transfer
-from rellachat.usage import CallUsage, SttAudioMeter, UsageObserver
-
-AUDIO_IN_SAMPLE_RATE = 16000
-AUDIO_OUT_SAMPLE_RATE = 24000
-# Thinking counts toward this cap: at 200 the model sometimes spent it all thinking and replied with no
-# text (the agent went silent). Brevity comes from the prompt's style rules, not from this cap.
-LLM_MAX_TOKENS = 400
-# Words the caller must say before the agent stops talking: two, so "sí, espera" cuts it off but a single
-# word transcribed from background noise (a fan) does not. Interim transcripts count, so it stops fast.
-INTERRUPT_MIN_WORDS = 2
-# Unrecognized turns in a row the agent still answers (asks to repeat) before staying quiet
-EMPTY_TURN_RECOVERIES = 3
+from rellachat.usage import CallUsage, UsageObserver
 
 
 class CallState(StrEnum):
@@ -106,10 +91,6 @@ class WhatsAppLeg:
     call_id: str
 
 
-# Silero VAD at Pipecat's defaults: RNNoise already lowers the level of the caller's audio, so a stricter
-# min_volume/confidence stopped detecting short answers ("sí") and the turn never ended.
-CALLER_VAD_PARAMS = VADParams()
-
 _noise_filter_warned = False
 
 
@@ -127,17 +108,6 @@ def caller_audio_filter() -> BaseAudioFilter | None:
             _noise_filter_warned = True
             logger.warning(f"Noise suppression disabled (install the rnnoise extra): {e}")
         return None
-
-
-def to_language(code: str | None) -> Language:
-    """Map an agent language code (``es``, ``es-MX``) to a pipecat Language."""
-    value = (code or "es").strip()
-    for candidate in (value, value.split("-")[0].lower()):
-        try:
-            return Language(candidate)
-        except ValueError:
-            continue
-    return Language.ES
 
 
 def now_iso() -> str:
@@ -214,40 +184,30 @@ class VoiceCall:
 
     # --------------------------------------------------------------- pipeline
 
-    def _build_services(self):
-        language = to_language(self.agent.language)
-        stt = CartesiaSTTService(
-            api_key=self.settings.cartesia_api_key,
-            settings=CartesiaSTTService.Settings(
-                language=language,
-                **(
-                    {"model": self.settings.cartesia_stt_model}
-                    if self.settings.cartesia_stt_model
-                    else {}
-                ),
+    def _build_engine(self) -> VoiceEngine:
+        return build_engine(
+            self.settings,
+            system_prompt=build_system_prompt(
+                self.agent,
+                test_mode=self.test_mode,
+                contact_name=self.contact_name,
+                initiated_by=self.initiated_by,
             ),
+            language_code=self.agent.language,
+            voice_id=self.agent.voice_id,
+            usage=self.usage,
+            label=self.label,
         )
-        tts = CartesiaTTSService(
-            api_key=self.settings.cartesia_api_key,
-            settings=CartesiaTTSService.Settings(
-                voice=self.agent.voice_id or self.settings.cartesia_voice_id,
-                language=language,
-            ),
-        )
-        llm = AnthropicLLMService(
-            api_key=self.settings.anthropic_api_key,
-            settings=AnthropicLLMService.Settings(
-                model=self.settings.anthropic_model,
-                system_instruction=build_system_prompt(
-                    self.agent,
-                    test_mode=self.test_mode,
-                    contact_name=self.contact_name,
-                    initiated_by=self.initiated_by,
-                ),
-                max_tokens=LLM_MAX_TOKENS,
-            ),
-        )
-        return stt, tts, llm
+
+    def _caller_audio_filter(self, transport: str) -> BaseAudioFilter | None:
+        """RNNoise for the caller on ``transport`` when the engine and ``NOISE_FILTER`` want it."""
+        return caller_audio_filter() if noise_filter_applies(self.settings, transport) else None
+
+    def _opening_message(self) -> str:
+        """First context message. OpenAI Realtime speaks the greeting itself, so it knows it did."""
+        if self.settings.uses_openai_realtime:
+            return realtime_opening_message(self.agent, self.contact_name)
+        return call_started_marker(self.agent)
 
     def _tools(self) -> ToolsSchema:
         tools = [
@@ -306,7 +266,7 @@ class VoiceCall:
             params=TransportParams(
                 audio_in_enabled=True,
                 audio_out_enabled=True,
-                audio_in_filter=caller_audio_filter(),
+                audio_in_filter=self._caller_audio_filter(TRANSPORT_WHATSAPP),
             ),
         )
 
@@ -321,7 +281,8 @@ class VoiceCall:
 
     async def _run_pipeline(self) -> None:
         transport = self._create_transport()
-        stt, tts, llm = self._build_services()
+        engine = self._build_engine()
+        llm = engine.llm
 
         llm.register_function("end_call", self._handle_end_call, cancel_on_interruption=False)
         if self.agent.transfer_enabled:
@@ -336,34 +297,21 @@ class VoiceCall:
             )
 
         context = LLMContext(
-            messages=[{"role": "user", "content": call_started_marker(self.agent)}],
+            messages=[{"role": "user", "content": self._opening_message()}],
             tools=self._tools(),
         )
         user_aggregator, assistant_aggregator = LLMContextAggregatorPair(
-            context,
-            user_params=LLMUserAggregatorParams(
-                vad_analyzer=SileroVADAnalyzer(params=CALLER_VAD_PARAMS),
-                # Phone audio carries noise and echo: only transcribed words start a turn, and
-                # cutting the agent off mid-sentence takes INTERRUPT_MIN_WORDS.
-                user_turn_strategies=UserTurnStrategies(
-                    start=[MinWordsUserTurnStartStrategy(min_words=INTERRUPT_MIN_WORDS)]
-                ),
-                # Never go silent after a few unrecognized turns: keep asking the caller to repeat
-                empty_user_turn=EmptyUserTurnConfig(
-                    max_consecutive_recoveries=EMPTY_TURN_RECOVERIES
-                ),
-            ),
+            context, user_params=engine.user_params
         )
 
         pipeline = Pipeline(
             [
                 transport.input(),
                 self._gate,
-                SttAudioMeter(self.usage.add_input_audio, name=f"stt-meter-{self.label}"),
-                stt,
+                *engine.before_user_aggregator,
                 user_aggregator,
                 llm,
-                tts,
+                engine.tts,
                 self._caller_injector,
                 transport.output(),
                 assistant_aggregator,
@@ -372,7 +320,7 @@ class VoiceCall:
         self._worker = PipelineWorker(
             pipeline,
             params=PipelineParams(
-                audio_in_sample_rate=AUDIO_IN_SAMPLE_RATE,
+                audio_in_sample_rate=engine.audio_in_sample_rate,
                 audio_out_sample_rate=AUDIO_OUT_SAMPLE_RATE,
                 enable_metrics=True,
                 enable_usage_metrics=True,
@@ -393,9 +341,18 @@ class VoiceCall:
             logger.info(f"Call {self.label}: caller disconnected")
             await self._cancel_runner()
 
-        @user_aggregator.event_handler("on_user_turn_stopped")
-        async def on_user_turn_stopped(_aggregator, _strategy, message):
-            self._add_transcript("user", message.content, message.timestamp)
+        if engine.realtime:
+            # Realtime: the caller's text is final only when the reply starts (OpenAI transcribes
+            # the audio it already heard), so the turn-stopped event carries no content.
+            @user_aggregator.event_handler("on_user_turn_message_added")
+            async def on_user_turn_message_added(_aggregator, message):
+                self._add_transcript("user", message.content, message.timestamp)
+
+        else:
+
+            @user_aggregator.event_handler("on_user_turn_stopped")
+            async def on_user_turn_stopped(_aggregator, _strategy, message):
+                self._add_transcript("user", message.content, message.timestamp)
 
         @assistant_aggregator.event_handler("on_assistant_turn_stopped")
         async def on_assistant_turn_stopped(_aggregator, message):
@@ -429,6 +386,10 @@ class VoiceCall:
                 return
             self._mark_answered()
             # The context starts with the outbound marker; the AI introduces itself and the reason
+            await self._worker.queue_frames([LLMRunFrame()])
+            return
+        if self.settings.uses_openai_realtime:
+            # The opening message asks the model for the greeting, so it is in its conversation
             await self._worker.queue_frames([LLMRunFrame()])
             return
         await self._worker.queue_frames(

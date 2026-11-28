@@ -426,6 +426,12 @@ def main() -> None:
     import uvicorn
 
     settings = Settings.from_env()
+    errors = settings.config_errors()
+    if errors:
+        for error in errors:
+            logger.error(f"Invalid configuration: {error}")
+        raise SystemExit(1)
+    logger.info(f"Voice engine: {settings.voice_engine}")
     if not settings.voice_service_secret:
         logger.warning("VOICE_SERVICE_SECRET is not set: every protected endpoint will return 401")
     uvicorn.run(

@@ -1,6 +1,6 @@
 # Rellachat voice service
 
-The AI voice agent that answers inbound WhatsApp calls for Rellachat organizations. It runs on Pipecat v1.17.0 with Cartesia for speech-to-text and text-to-speech and Claude as the LLM, and it can transfer a live call to a human advisor.
+The AI voice agent that answers inbound WhatsApp calls for Rellachat organizations. It runs on Pipecat v1.17.0 with Cartesia for speech-to-text and text-to-speech and Claude as the LLM (or, with `VOICE_ENGINE=openai_realtime`, OpenAI Realtime as the brain and Cartesia as the voice), and it can transfer a live call to a human advisor.
 
 All our code lives in `rellachat/`. The framework under `src/` stays unmodified.
 
@@ -41,6 +41,10 @@ To run it in Docker on a server, see [Docker / deploy](#docker--deploy).
 | `ICE_SERVERS` | Google STUN | A JSON list of URL strings or `{urls, username, credential}` objects. Invalid input falls back to STUN |
 | `TELNYX_API_KEY` | — | Phone calls: lets Pipecat's `TelnyxFrameSerializer` hang up at Telnyx when the agent ends the call. Without it calls still work, but `end_call` cannot hang up |
 | `PUBLIC_WS_BASE_URL` | — | Phone calls: public `wss://` base of this service, for example `wss://voice.example.com`. Telnyx connects to `{base}/phone/ws` directly, so the service must be publicly reachable (tunnel in development). Unset: `/phone/calls/prepare` returns 503 |
+| `VOICE_ENGINE` | `cascade` | `cascade` (Cartesia STT → Claude → Cartesia TTS) or `openai_realtime` (OpenAI Realtime → Cartesia TTS). See [Voice engines](#voice-engines). Unknown values fall back to `cascade` with a warning |
+| `OPENAI_API_KEY` | — | Required with `VOICE_ENGINE=openai_realtime`: without it the server logs the error and exits at startup |
+| `OPENAI_REALTIME_MODEL` | `gpt-realtime-2.1` | OpenAI Realtime model for `openai_realtime` |
+| `NOISE_FILTER` | `all` | RNNoise on the caller's audio: `all` (WhatsApp and phone), `whatsapp` (WhatsApp and browser tests only) or `off`. With `openai_realtime`, phone calls never get it |
 
 ## Docker / deploy
 
@@ -170,7 +174,7 @@ If Meta rejects the answer, the service posts `ended` with summary `"La IA no pu
 
 ## The bot (`bot.py`)
 
-The pipeline runs in this order:
+The pipeline runs in this order (`cascade` engine):
 
 ```
 SmallWebRTC input → CallerAudioGate → Cartesia STT → user aggregator (Silero VAD)
@@ -189,6 +193,34 @@ SmallWebRTC input → CallerAudioGate → Cartesia STT → user aggregator (Sile
   - `ended {transcript, summary, duration, usage}`: exactly once, after either side hangs up or after `end_call`. The summary is a short Spanish text generated with the Anthropic Messages API.
   - `usage` (billing, `usage.py`): `{ llm: [{model, input_tokens, output_tokens, cache_read_input_tokens, cache_creation_input_tokens}], stt_seconds, tts_characters }`, one LLM entry per model. LLM tokens and TTS characters come from Pipecat's `LLMUsageMetricsData` / `TTSUsageMetricsData` (`enable_usage_metrics=True`, collected by `UsageObserver`); the transfer and end-of-call summaries add their own Anthropic `usage`. STT seconds are metered by `SttAudioMeter` from the caller audio that reaches Cartesia STT (Pipecat's own STT usage flush runs at cancel, after observers stop, so a hang-up would lose its tail). Usage that cannot be built is omitted; it never blocks `ended`.
 - **Hang-up.** When the AI ends the call, it also terminates the WhatsApp leg through Meta. It skips that step when Meta already sent `terminate`.
+
+## Voice engines
+
+`VOICE_ENGINE` picks the engine for the whole service. `engine.py` builds the processors that differ (`build_engine`); `VoiceCall` wires them into the same pipeline, transports, tools, transfer and callbacks for both. Restart the service to switch.
+
+| | `cascade` (default) | `openai_realtime` |
+| --- | --- | --- |
+| Hears the caller | Cartesia STT (`CARTESIA_STT_MODEL`) | OpenAI Realtime, directly from the audio |
+| Brain | Claude (`ANTHROPIC_MODEL`) | OpenAI Realtime (`OPENAI_REALTIME_MODEL`), `output_modalities=["text"]` |
+| End of turn | Silero VAD + two-word interruption strategy | OpenAI semantic VAD (`semantic_vad`); Pipecat's external turn strategies |
+| Voice | Cartesia TTS | Cartesia TTS, same voice and settings (OpenAI never produces audio) |
+| Caller transcript | Cartesia STT | OpenAI input transcription (`gpt-realtime-whisper`, agent language) |
+| Pipeline input rate | 16 kHz | 24 kHz PCM (what OpenAI Realtime takes; Telnyx 8 kHz μ-law is decoded and resampled to it) |
+| Greeting (inbound) | Spoken with TTS | The opening message asks the model to say the exact greeting, so it is in its conversation |
+| RNNoise | `NOISE_FILTER` | `NOISE_FILTER` on WhatsApp; never on phone calls (narrowband audio, it lowers the caller's level) |
+
+`openai_realtime` pipeline:
+
+```
+input → CallerAudioGate → user aggregator → OpenAI Realtime → Cartesia TTS
+  → AudioInjector → output → assistant aggregator
+```
+
+Everything else is shared: the same system prompt (`prompts.py`) as the session instructions, the same tools (`end_call`, `transfer_to_advisor`, the business tools) registered on the realtime service, transcript entries, the hold message and the transfer bridge (the gate stops the caller's audio reaching OpenAI on hold), `answered`/`ended`, summaries (still Claude, so `ANTHROPIC_API_KEY` stays required) and usage. The caller can interrupt Cartesia: OpenAI's speech start becomes a Pipecat interruption.
+
+Usage with `openai_realtime`: one `llm` entry for the realtime model from OpenAI's `response.done` usage. OpenAI counts cached tokens inside `input_tokens`, so `input_tokens` is reported net of `cache_read_input_tokens` (as with Anthropic). Audio tokens are inside those counts and are also sent as `input_audio_tokens` / `output_audio_tokens` (the API ignores these fields today). `stt_seconds` is 0, since there is no Cartesia STT; OpenAI's input transcription is not reported separately.
+
+Before testing `openai_realtime`: set `VOICE_ENGINE=openai_realtime` and `OPENAI_API_KEY` (an OpenAI project with access to the realtime model), optionally `OPENAI_REALTIME_MODEL`, and keep the Cartesia and Anthropic keys.
 
 ## Live transfer and the bridge (`bridge.py`)
 
