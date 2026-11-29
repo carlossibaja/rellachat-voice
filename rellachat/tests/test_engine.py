@@ -268,6 +268,14 @@ class CapturingWorker:
         self.pipeline = pipeline
         self.params = params
         self.frames = []
+        self.handlers = {}
+
+    def event_handler(self, name):
+        def register(handler):
+            self.handlers[name] = handler
+            return handler
+
+        return register
 
     async def queue_frames(self, frames):
         self.frames.extend(frames)
@@ -375,3 +383,12 @@ def test_openai_realtime_usage_is_net_of_cache_and_reports_audio_tokens():
             "output_audio_tokens": 0,
         }
     ]
+
+
+@pytest.mark.parametrize("settings", [realtime_settings(), Settings()], ids=["realtime", "cascade"])
+def test_both_engines_hand_the_worker_errors_to_the_tts_failure_check(monkeypatch, settings):
+    call = phone_call(settings)
+    worker = build_pipeline(call, monkeypatch)
+    assert "on_pipeline_error" in worker.handlers
+    assert call._tts in processors(worker)
+    assert call._tts_provider == "cartesia"

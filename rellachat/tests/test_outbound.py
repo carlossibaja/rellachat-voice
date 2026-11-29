@@ -183,7 +183,7 @@ class FakeApi:
         self.answered_calls.append(call_uuid)
         return True
 
-    async def ended(self, call_uuid, transcript, summary, duration, usage=None):
+    async def ended(self, call_uuid, transcript, summary, duration, usage=None, **_reason):
         self.ended_calls.append(
             {"uuid": call_uuid, "summary": summary, "duration": duration, "transcript": transcript}
         )

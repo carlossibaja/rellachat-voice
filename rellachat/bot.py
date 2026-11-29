@@ -25,6 +25,7 @@ from pipecat.adapters.llm.schemas.tools_schema import ToolsSchema
 from pipecat.audio.filters.base_audio_filter import BaseAudioFilter
 from pipecat.frames.frames import (
     EndWorkerFrame,
+    ErrorFrame,
     FunctionCallResultProperties,
     LLMMessagesAppendFrame,
     LLMRunFrame,
@@ -65,6 +66,7 @@ from rellachat.prompts import (
     realtime_opening_message,
 )
 from rellachat.summarizer import summarize_call, summarize_for_transfer
+from rellachat.tts_failure import classify_tts_error
 from rellachat.usage import CallUsage, UsageObserver
 
 
@@ -169,6 +171,12 @@ class VoiceCall:
         self._answer_timer: asyncio.Task | None = None
         self._unanswered = False
         self._cancelled = False
+        # The call's TTS, to tell its errors apart (see ``_on_pipeline_error``)
+        self._tts: Any = None
+        self._tts_provider = "cartesia"
+        # Why the call ended when it was not a normal hang-up (``tts_failure``), sent on ``ended``
+        self.end_reason: str | None = None
+        self.end_detail: str | None = None
 
     # ------------------------------------------------------------------ utils
 
@@ -283,6 +291,8 @@ class VoiceCall:
         transport = self._create_transport()
         engine = self._build_engine()
         llm = engine.llm
+        self._tts = engine.tts
+        self._tts_provider = engine.tts_provider
 
         llm.register_function("end_call", self._handle_end_call, cancel_on_interruption=False)
         if self.agent.transfer_enabled:
@@ -331,6 +341,10 @@ class VoiceCall:
         )
         self._runner = WorkerRunner(handle_sigint=False)
         await self._runner.add_workers(self._worker)
+
+        @self._worker.event_handler("on_pipeline_error")
+        async def on_pipeline_error(_worker, frame):
+            await self._on_pipeline_error(frame)
 
         @transport.event_handler("on_client_connected")
         async def on_client_connected(_transport, _client):
@@ -427,6 +441,28 @@ class VoiceCall:
                 await self._runner.cancel()
             except Exception as e:
                 logger.debug(f"Call {self.label}: runner cancel failed: {e}")
+
+    async def _on_pipeline_error(self, frame: ErrorFrame) -> None:
+        """End the call when the TTS can no longer speak, instead of leaving the caller in silence.
+
+        The hang-up is the same as ``hangup()``: cancelling the runner hangs up at Telnyx (the
+        serializer's auto hang-up) and ``finalize`` terminates the WhatsApp call at Meta, then
+        reports ``ended`` with the reason. Bridged calls are left alone: the advisor is talking.
+        """
+        failure = classify_tts_error(frame, self._tts, self._tts_provider)
+        if failure is None or self.end_reason or self._finalized or self._stop_requested:
+            return
+        if self.state == CallState.BRIDGED:
+            logger.warning(f"Call {self.label}: TTS failed while bridged; the advisor carries on")
+            return
+        self.end_reason = failure.reason
+        self.end_detail = failure.detail
+        logger.error(
+            f"Call {self.label}: TTS provider {self._tts_provider} stopped working "
+            f"({failure.reason}); ending the call. {failure.detail}"
+        )
+        # A task of its own: cancelling the runner from inside its event handler could wait on itself
+        self._spawn(self._cancel_runner(), "tts-failure-hangup")
 
     # ------------------------------------------------------------------ tools
 
@@ -620,6 +656,12 @@ class VoiceCall:
                 usage=self.usage,
             )
         await self.api.ended(
-            self.call_uuid, self.transcript, summary, duration, usage=self._usage_payload()
+            self.call_uuid,
+            self.transcript,
+            summary,
+            duration,
+            usage=self._usage_payload(),
+            end_reason=self.end_reason,
+            end_detail=self.end_detail,
         )
         logger.info(f"Call {self.label}: ended after {duration}s")

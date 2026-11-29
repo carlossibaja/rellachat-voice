@@ -67,6 +67,8 @@ class RellachatApi:
         summary: str,
         duration: int,
         usage: dict[str, Any] | None = None,
+        end_reason: str | None = None,
+        end_detail: str | None = None,
     ) -> bool:
         payload: dict[str, Any] = {
             "transcript": transcript,
@@ -76,6 +78,11 @@ class RellachatApi:
         if usage is not None:
             # Billing (T8): LLM tokens per model, STT seconds, TTS characters
             payload["usage"] = usage
+        if end_reason:
+            # Why the call ended when it was not a normal hang-up, e.g. "tts_quota_exceeded"
+            payload["end_reason"] = end_reason
+            if end_detail:
+                payload["end_detail"] = end_detail
         return await self._post(call_uuid, "ended", payload)
 
     async def run_tool(

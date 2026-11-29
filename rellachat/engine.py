@@ -84,6 +84,8 @@ class VoiceEngine:
     llm: LLMService
     tts: CartesiaTTSService
     audio_in_sample_rate: int
+    # Who speaks, for logs and the reason a call ends when the voice stops working
+    tts_provider: str = "cartesia"
     # Processors between the caller gate and the user aggregator (the cascade's STT)
     before_user_aggregator: list[FrameProcessor] = field(default_factory=list)
     # None: Pipecat's defaults, which a realtime LLM configures itself (external turn strategies)
