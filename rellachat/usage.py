@@ -4,7 +4,8 @@
 ``ended`` callback::
 
     {"llm": [{model, input_tokens, output_tokens, cache_read_input_tokens,
-              cache_creation_input_tokens}], "stt_seconds": float, "tts_characters": int}
+              cache_creation_input_tokens}], "stt_seconds": float, "tts_characters": int,
+     "tts_provider": "cartesia" | "elevenlabs"}
 
 Sources:
 
@@ -13,7 +14,8 @@ Sources:
   ``UsageObserver``; plus the summaries' own Anthropic responses
   (``add_anthropic_usage``). Anthropic reports ``input_tokens`` net of the
   prompt cache, so input and cache counts add up without double counting.
-* TTS characters: the ``TTSUsageMetricsData`` CartesiaTTSService emits.
+* TTS characters: the ``TTSUsageMetricsData`` the TTS service emits (Cartesia or ElevenLabs),
+  reported with ``tts_provider`` naming which one spoke them.
 * STT seconds: counted by ``SttAudioMeter`` from the caller audio frames that
   reach the STT (see ``add_input_audio``).
 
@@ -62,8 +64,10 @@ def _count(value: Any) -> int:
 class CallUsage:
     """What one call consumed, aggregated per LLM model."""
 
-    def __init__(self, default_model: str | None = None):
+    def __init__(self, default_model: str | None = None, tts_provider: str = "cartesia"):
         self.default_model = default_model
+        # Who spoke the ``tts_characters`` (TTS_PROVIDER), so the API prices them at that provider
+        self.tts_provider = tts_provider
         self._llm: dict[str, dict[str, int]] = {}
         self._llm_audio: dict[str, dict[str, int]] = {}
         self._stt_seconds = 0.0
@@ -167,6 +171,7 @@ class CallUsage:
             ],
             "stt_seconds": round(self._stt_seconds, 3),
             "tts_characters": self._tts_characters,
+            "tts_provider": self.tts_provider,
         }
 
 

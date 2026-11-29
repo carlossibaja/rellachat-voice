@@ -36,6 +36,12 @@ DEFAULT_OPENAI_REALTIME_EAGERNESS = "high"
 # RNNoise on the caller's audio: "all" (WhatsApp and phone, the default), "whatsapp" or "off"
 NOISE_FILTER_MODES = frozenset({"off", "whatsapp", "all"})
 DEFAULT_NOISE_FILTER = "all"
+# Who speaks the agent's replies in both engines: Cartesia (default) or ElevenLabs
+TTS_PROVIDER_CARTESIA = "cartesia"
+TTS_PROVIDER_ELEVENLABS = "elevenlabs"
+TTS_PROVIDERS = frozenset({TTS_PROVIDER_CARTESIA, TTS_PROVIDER_ELEVENLABS})
+# ElevenLabs' low-latency multilingual model (Spanish included)
+DEFAULT_ELEVENLABS_MODEL = "eleven_flash_v2_5"
 
 
 def load_env() -> None:
@@ -112,16 +118,29 @@ class Settings:
     openai_realtime_model: str = DEFAULT_OPENAI_REALTIME_MODEL
     openai_realtime_eagerness: str = DEFAULT_OPENAI_REALTIME_EAGERNESS
     noise_filter: str = DEFAULT_NOISE_FILTER
+    tts_provider: str = TTS_PROVIDER_CARTESIA
+    elevenlabs_api_key: str = ""
+    # The voice used when the agent's own voice id is not an ElevenLabs one
+    elevenlabs_voice_id: str = ""
+    elevenlabs_model: str = DEFAULT_ELEVENLABS_MODEL
 
     @property
     def uses_openai_realtime(self) -> bool:
         return self.voice_engine == ENGINE_OPENAI_REALTIME
+
+    @property
+    def uses_elevenlabs_tts(self) -> bool:
+        return self.tts_provider == TTS_PROVIDER_ELEVENLABS
 
     def config_errors(self) -> list[str]:
         """Settings the service cannot run calls without; empty when the config is usable."""
         errors = []
         if self.uses_openai_realtime and not self.openai_api_key:
             errors.append("VOICE_ENGINE=openai_realtime needs OPENAI_API_KEY")
+        if self.uses_elevenlabs_tts and not self.elevenlabs_api_key:
+            errors.append("TTS_PROVIDER=elevenlabs needs ELEVENLABS_API_KEY")
+        if self.uses_elevenlabs_tts and not self.elevenlabs_voice_id:
+            errors.append("TTS_PROVIDER=elevenlabs needs ELEVENLABS_VOICE_ID")
         return errors
 
     @classmethod
@@ -159,4 +178,11 @@ class Settings:
             noise_filter=parse_choice(
                 "NOISE_FILTER", os.getenv("NOISE_FILTER"), NOISE_FILTER_MODES, DEFAULT_NOISE_FILTER
             ),
+            tts_provider=parse_choice(
+                "TTS_PROVIDER", os.getenv("TTS_PROVIDER"), TTS_PROVIDERS, TTS_PROVIDER_CARTESIA
+            ),
+            elevenlabs_api_key=(os.getenv("ELEVENLABS_API_KEY") or "").strip(),
+            elevenlabs_voice_id=(os.getenv("ELEVENLABS_VOICE_ID") or "").strip(),
+            elevenlabs_model=(os.getenv("ELEVENLABS_MODEL") or "").strip()
+            or DEFAULT_ELEVENLABS_MODEL,
         )

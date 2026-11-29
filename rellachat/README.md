@@ -11,11 +11,11 @@ Run these from the repository root with Python 3.12 and [uv](https://docs.astral
 ```bash
 uv venv --python 3.12
 source .venv/bin/activate
-uv pip install -e ".[anthropic,cartesia,webrtc,runner,silero,rnnoise]" pytest
+uv pip install -e ".[anthropic,cartesia,elevenlabs,webrtc,runner,silero,rnnoise]" pytest
 cp rellachat/.env.example rellachat/.env   # then fill in the values
 ```
 
-The `runner` extra brings in FastAPI and uvicorn. `webrtc` brings in aiortc. The `cartesia` and `silero` extras add nothing, because their dependencies (`websockets`, `onnxruntime`) are already core dependencies; we keep them in the command anyway.
+The `runner` extra brings in FastAPI and uvicorn. `webrtc` brings in aiortc. The `cartesia`, `elevenlabs` and `silero` extras add nothing, because their dependencies (`websockets`, `onnxruntime`) are already core dependencies; we keep them in the command anyway.
 
 ## Run
 
@@ -46,6 +46,10 @@ To run it in Docker on a server, see [Docker / deploy](#docker--deploy).
 | `OPENAI_REALTIME_MODEL` | `gpt-realtime-2.1` | OpenAI Realtime model for `openai_realtime` |
 | `OPENAI_REALTIME_EAGERNESS` | `high` | How soon OpenAI decides the caller finished speaking: `high` (answers fastest), `medium`, `low` (waits longest) or `auto` (OpenAI default, can wait seconds) |
 | `NOISE_FILTER` | `all` | RNNoise on the caller's audio: `all` (WhatsApp and phone), `whatsapp` (WhatsApp and browser tests only) or `off`. With `openai_realtime`, phone calls never get it |
+| `TTS_PROVIDER` | `cartesia` | Who speaks the agent's replies, in both engines and both transports: `cartesia` or `elevenlabs`. Unknown values fall back to `cartesia` with a warning. See [Voces](#voces) |
+| `ELEVENLABS_API_KEY` | — | Required with `TTS_PROVIDER=elevenlabs`: without it the server logs the error and exits at startup |
+| `ELEVENLABS_VOICE_ID` | — | Required with `TTS_PROVIDER=elevenlabs` (same startup check): the ElevenLabs voice used unless the agent's own `voice_id` is an ElevenLabs id |
+| `ELEVENLABS_MODEL` | `eleven_flash_v2_5` | ElevenLabs model: low latency, multilingual (Spanish included) |
 
 ## Docker / deploy
 
@@ -192,8 +196,8 @@ SmallWebRTC input → CallerAudioGate → Cartesia STT → user aggregator (Sile
 - **API callbacks.** All are best-effort: failures are logged and never end the call.
   - `answered`: when the bot starts.
   - `ended {transcript, summary, duration, usage}`: exactly once, after either side hangs up or after `end_call`. The summary is a short Spanish text generated with the Anthropic Messages API.
-  - `usage` (billing, `usage.py`): `{ llm: [{model, input_tokens, output_tokens, cache_read_input_tokens, cache_creation_input_tokens}], stt_seconds, tts_characters }`, one LLM entry per model. LLM tokens and TTS characters come from Pipecat's `LLMUsageMetricsData` / `TTSUsageMetricsData` (`enable_usage_metrics=True`, collected by `UsageObserver`); the transfer and end-of-call summaries add their own Anthropic `usage`. STT seconds are metered by `SttAudioMeter` from the caller audio that reaches Cartesia STT (Pipecat's own STT usage flush runs at cancel, after observers stop, so a hang-up would lose its tail). Usage that cannot be built is omitted; it never blocks `ended`.
-  - `end_reason` / `end_detail` (optional, on `ended`): present only when the call did not end by a normal hang-up. Today: the voice stopped working (`tts_failure.py`). A TTS error that leaves the agent mute (quota: `quota_exceeded`, HTTP 402, "out of credits" → `tts_quota_exceeded`; rejected credentials, or the TTS processor marked unusable after several silent contexts → `tts_failed`) ends the call at once through the same path as `hangup()` (Telnyx hangs up through the serializer, WhatsApp through Meta's terminate) and logs one ERROR line with the call, provider and reason. `end_detail` is the provider's error, cut to 300 characters. A single silent context does not end the call, nor does a TTS error while bridged to an advisor.
+  - `usage` (billing, `usage.py`): `{ llm: [{model, input_tokens, output_tokens, cache_read_input_tokens, cache_creation_input_tokens}], stt_seconds, tts_characters, tts_provider }`, one LLM entry per model; `tts_provider` (`cartesia` | `elevenlabs`) names who spoke the characters. LLM tokens and TTS characters come from Pipecat's `LLMUsageMetricsData` / `TTSUsageMetricsData` (`enable_usage_metrics=True`, collected by `UsageObserver`); the transfer and end-of-call summaries add their own Anthropic `usage`. STT seconds are metered by `SttAudioMeter` from the caller audio that reaches Cartesia STT (Pipecat's own STT usage flush runs at cancel, after observers stop, so a hang-up would lose its tail). Usage that cannot be built is omitted; it never blocks `ended`.
+  - `end_reason` / `end_detail` (optional, on `ended`): present only when the call did not end by a normal hang-up. Today: the voice stopped working (`tts_failure.py`). A TTS error that leaves the agent mute (quota: `quota_exceeded`, "exceeds your quota", HTTP 402, "out of credits" → `tts_quota_exceeded`; rejected credentials, or the TTS processor marked unusable after several silent contexts → `tts_failed`) ends the call at once through the same path as `hangup()` (Telnyx hangs up through the serializer, WhatsApp through Meta's terminate) and logs one ERROR line with the call, provider and reason. `end_detail` is the provider's error, cut to 300 characters. A single silent context does not end the call, nor does a TTS error while bridged to an advisor.
 - **Hang-up.** When the AI ends the call, it also terminates the WhatsApp leg through Meta. It skips that step when Meta already sent `terminate`.
 
 ## Voice engines
@@ -205,7 +209,7 @@ SmallWebRTC input → CallerAudioGate → Cartesia STT → user aggregator (Sile
 | Hears the caller | Cartesia STT (`CARTESIA_STT_MODEL`) | OpenAI Realtime, directly from the audio |
 | Brain | Claude (`ANTHROPIC_MODEL`) | OpenAI Realtime (`OPENAI_REALTIME_MODEL`), `output_modalities=["text"]` |
 | End of turn | Silero VAD + two-word interruption strategy | OpenAI semantic VAD (`semantic_vad`); Pipecat's external turn strategies |
-| Voice | Cartesia TTS | Cartesia TTS, same voice and settings (OpenAI never produces audio) |
+| Voice | `TTS_PROVIDER` (Cartesia TTS by default) | `TTS_PROVIDER` too, same voice and settings (OpenAI never produces audio) |
 | Caller transcript | Cartesia STT | OpenAI input transcription (`gpt-realtime-whisper`, agent language) |
 | Pipeline input rate | 16 kHz | 24 kHz PCM (what OpenAI Realtime takes; Telnyx 8 kHz μ-law is decoded and resampled to it) |
 | Greeting (inbound) | Spoken with TTS | The opening message asks the model to say the exact greeting, so it is in its conversation |
@@ -223,6 +227,33 @@ Everything else is shared: the same system prompt (`prompts.py`) as the session 
 Usage with `openai_realtime`: one `llm` entry for the realtime model from OpenAI's `response.done` usage. OpenAI counts cached tokens inside `input_tokens`, so `input_tokens` is reported net of `cache_read_input_tokens` (as with Anthropic). Audio tokens are inside those counts and are also sent as `input_audio_tokens` / `output_audio_tokens` (the API ignores these fields today). `stt_seconds` is 0, since there is no Cartesia STT; OpenAI's input transcription is not reported separately.
 
 Before testing `openai_realtime`: set `VOICE_ENGINE=openai_realtime` and `OPENAI_API_KEY` (an OpenAI project with access to the realtime model), optionally `OPENAI_REALTIME_MODEL`, and keep the Cartesia and Anthropic keys.
+
+## Voces
+
+`TTS_PROVIDER` elige la voz de todo el servicio; el motor (`VOICE_ENGINE`) y el transporte (WhatsApp o Telnyx) no cambian. Con `elevenlabs`, ElevenLabs solo habla: quien escucha y piensa sigue siendo Cartesia STT + Claude (`cascade`) u OpenAI Realtime. Ambos servicios de TTS toman la tasa de salida del pipeline (24 kHz), así que nada más cambia. Con `cascade` el llamante sigue entrando por Cartesia STT, así que `CARTESIA_API_KEY` sigue siendo obligatoria.
+
+- `cartesia` (por defecto): el `voice_id` del agente que manda la API, o si no `CARTESIA_VOICE_ID`.
+- `elevenlabs`: `ElevenLabsTTSService` de Pipecat (websocket, en streaming) con `ELEVENLABS_MODEL` y el idioma del agente (`es-CO` y `es-MX` se envían como `es`). Voz: el `voice_id` del agente solo se usa si tiene forma de id de ElevenLabs (20 letras y números, p. ej. `21m00Tcm4TlvDq8ikWAM`); los ids de Cartesia son UUID, así que se ignoran (se registra una vez por id) y se usa `ELEVENLABS_VOICE_ID`.
+- Uso: los caracteres de TTS se reportan igual con ambos, y `usage.tts_provider` dice quién los habló (`cartesia` o `elevenlabs`), para que la API los cobre a ese proveedor.
+- Si ElevenLabs se queda sin créditos (`quota_exceeded`) o rechaza la clave (401, `invalid_api_key`), la llamada termina con `tts_quota_exceeded` / `tts_failed` como con Cartesia.
+
+### Probar una voz de ElevenLabs
+
+1. En [elevenlabs.io](https://elevenlabs.io), crea una API key (Developers → API Keys). Si la limitas por permisos, dale acceso a Text to Speech.
+2. Elige una voz en Voice Library (por ejemplo busca "Colombian"), agrégala a "My Voices" y copia su Voice ID (20 caracteres).
+3. En `rellachat/.env`:
+
+   ```bash
+   TTS_PROVIDER=elevenlabs
+   ELEVENLABS_API_KEY=...
+   ELEVENLABS_VOICE_ID=...
+   # ELEVENLABS_MODEL=eleven_flash_v2_5   # opcional, es el valor por defecto
+   ```
+
+4. Reinicia el servicio. Si falta la clave o la voz, el servidor lo dice y se detiene al arrancar.
+5. Para volver a Cartesia, quita `TTS_PROVIDER` (o ponlo en `cartesia`) y reinicia.
+
+Coste: ElevenLabs cobra por caracteres según el plan; revisa los créditos de tu plan antes de probar con llamadas largas. La API valora esos caracteres con `RELLACASH_VOICE_ELEVENLABS_USD_PER_MILLION_CHARACTERS`.
 
 ## Live transfer and the bridge (`bridge.py`)
 

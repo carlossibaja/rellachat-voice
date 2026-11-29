@@ -44,7 +44,12 @@ def pushed(frame):
 
 
 def test_an_empty_call_reports_zero_usage():
-    assert CallUsage().to_payload() == {"llm": [], "stt_seconds": 0.0, "tts_characters": 0}
+    assert CallUsage().to_payload() == {
+        "llm": [],
+        "stt_seconds": 0.0,
+        "tts_characters": 0,
+        "tts_provider": "cartesia",
+    }
 
 
 def test_llm_usage_is_aggregated_per_model():
@@ -151,7 +156,12 @@ def test_bad_usage_data_never_raises():
     usage.add_anthropic_usage("claude-haiku-5-5", None)
     usage.add_anthropic_usage("claude-haiku-5-5", SimpleNamespace(input_tokens="x"))
 
-    assert usage.to_payload() == {"llm": [], "stt_seconds": 0.0, "tts_characters": 0}
+    assert usage.to_payload() == {
+        "llm": [],
+        "stt_seconds": 0.0,
+        "tts_characters": 0,
+        "tts_provider": "cartesia",
+    }
 
 
 class FakeAnthropic:

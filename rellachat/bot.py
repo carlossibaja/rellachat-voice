@@ -1,4 +1,4 @@
-"""One AI voice call: the caller's transport -> the voice engine (``engine.py``) -> Cartesia TTS.
+"""One AI voice call: the caller's transport -> the voice engine (``engine.py``) -> its TTS.
 
 ``VoiceCall`` owns the pipeline for a single call, its transcript, the
 ``transfer_to_advisor`` / ``end_call`` tools, the transfer state machine and
@@ -153,7 +153,9 @@ class VoiceCall:
         self.transcript: list[dict] = []
         self.answered_at: float | None = None
         # What the call consumed, reported on ``ended`` for billing
-        self.usage = CallUsage(default_model=settings.anthropic_model)
+        self.usage = CallUsage(
+            default_model=settings.anthropic_model, tts_provider=settings.tts_provider
+        )
 
         self._gate = CallerAudioGate(name=f"caller-gate-{self.label}")
         self._caller_injector = AudioInjector(
@@ -173,7 +175,7 @@ class VoiceCall:
         self._cancelled = False
         # The call's TTS, to tell its errors apart (see ``_on_pipeline_error``)
         self._tts: Any = None
-        self._tts_provider = "cartesia"
+        self._tts_provider = settings.tts_provider
         # Why the call ended when it was not a normal hang-up (``tts_failure``), sent on ``ended``
         self.end_reason: str | None = None
         self.end_detail: str | None = None

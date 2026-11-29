@@ -38,7 +38,7 @@ COPY src ./src
 # A regular (non-editable) install, so the runtime stage does not need `src/`.
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv pip install --python /opt/venv/bin/python \
-        ".[anthropic,cartesia,webrtc,runner,silero,rnnoise]"
+        ".[anthropic,cartesia,elevenlabs,webrtc,runner,silero,rnnoise]"
 
 # ---------------------------------------------------------------------------
 # Runtime: the venv plus our service code, run as a non-root user.

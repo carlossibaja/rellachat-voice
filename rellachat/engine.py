@@ -8,12 +8,16 @@
   VAD ends the turns and it replies in text only, which Cartesia TTS speaks with the agent's voice.
   OpenAI's own input transcription gives the caller's transcript. No Cartesia STT, no Silero.
 
+``TTS_PROVIDER`` swaps Cartesia TTS for ElevenLabs in either engine (``build_tts``).
+
 ``build_engine`` returns the processors that change between engines; ``VoiceCall`` wires them
 into the same pipeline and transports for both.
 """
 
+import re
 from dataclasses import dataclass, field
 
+from loguru import logger
 from pipecat.audio.vad.silero import SileroVADAnalyzer
 from pipecat.audio.vad.vad_analyzer import VADParams
 from pipecat.processors.aggregators.llm_response_universal import LLMUserAggregatorParams
@@ -31,6 +35,7 @@ from pipecat.services.openai.realtime.events import (
     SessionProperties,
 )
 from pipecat.services.openai.realtime.llm import OpenAIRealtimeLLMService
+from pipecat.services.tts_service import TTSService
 from pipecat.transcriptions.language import Language
 from pipecat.turns.empty_user_turn import EmptyUserTurnConfig
 from pipecat.turns.user_start.min_words_user_turn_start_strategy import (
@@ -42,6 +47,7 @@ from rellachat.config import (
     DEFAULT_OPENAI_REALTIME_EAGERNESS,
     ENGINE_CASCADE,
     ENGINE_OPENAI_REALTIME,
+    TTS_PROVIDER_CARTESIA,
     Settings,
 )
 from rellachat.usage import CallUsage, SttAudioMeter
@@ -82,10 +88,10 @@ class VoiceEngine:
 
     name: str
     llm: LLMService
-    tts: CartesiaTTSService
+    tts: TTSService
     audio_in_sample_rate: int
-    # Who speaks, for logs and the reason a call ends when the voice stops working
-    tts_provider: str = "cartesia"
+    # Who speaks (TTS_PROVIDER), for logs and the reason a call ends when the voice stops working
+    tts_provider: str = TTS_PROVIDER_CARTESIA
     # Processors between the caller gate and the user aggregator (the cascade's STT)
     before_user_aggregator: list[FrameProcessor] = field(default_factory=list)
     # None: Pipecat's defaults, which a realtime LLM configures itself (external turn strategies)
@@ -127,8 +133,51 @@ def noise_filter_applies(settings: Settings, transport: str) -> bool:
     return True
 
 
-def build_tts(settings: Settings, voice_id: str | None, language: Language) -> CartesiaTTSService:
-    """Cartesia TTS: the agent's voice in both engines."""
+# An ElevenLabs voice id: 20 letters and digits (``21m00Tcm4TlvDq8ikWAM``). Cartesia voice ids
+# are UUIDs (36 characters with dashes), so the two can never be mistaken for each other.
+ELEVENLABS_VOICE_PATTERN = re.compile(r"^[A-Za-z0-9]{20}$")
+# Agent voice ids already logged as ignored under ElevenLabs, so each is logged once
+_ignored_voice_ids: set[str] = set()
+
+
+def is_elevenlabs_voice(voice_id: str | None) -> bool:
+    """Whether ``voice_id`` has the shape of an ElevenLabs voice id."""
+    return bool(voice_id) and ELEVENLABS_VOICE_PATTERN.match(voice_id) is not None
+
+
+def elevenlabs_voice(settings: Settings, voice_id: str | None) -> str:
+    """The agent's voice when it is an ElevenLabs id, else ``ELEVENLABS_VOICE_ID``.
+
+    Agents carry a Cartesia voice id from the API; ElevenLabs cannot speak with it.
+    """
+    if is_elevenlabs_voice(voice_id):
+        return voice_id
+    if voice_id and voice_id not in _ignored_voice_ids:
+        _ignored_voice_ids.add(voice_id)
+        logger.info(
+            f"TTS_PROVIDER=elevenlabs: ignoring the agent's voice {voice_id!r} "
+            f"(not an ElevenLabs voice id); using {settings.elevenlabs_voice_id}"
+        )
+    return settings.elevenlabs_voice_id
+
+
+def build_tts(settings: Settings, voice_id: str | None, language: Language) -> TTSService:
+    """The agent's voice in both engines, from ``TTS_PROVIDER``: Cartesia or ElevenLabs.
+
+    Either one takes the output sample rate from the pipeline (``AUDIO_OUT_SAMPLE_RATE``).
+    """
+    if settings.uses_elevenlabs_tts:
+        # The streaming (websocket) service: audio starts while the reply is still being written
+        from pipecat.services.elevenlabs.tts import ElevenLabsTTSService
+
+        return ElevenLabsTTSService(
+            api_key=settings.elevenlabs_api_key,
+            settings=ElevenLabsTTSService.Settings(
+                voice=elevenlabs_voice(settings, voice_id),
+                model=settings.elevenlabs_model,
+                language=language,
+            ),
+        )
     return CartesiaTTSService(
         api_key=settings.cartesia_api_key,
         settings=CartesiaTTSService.Settings(
@@ -177,6 +226,7 @@ def build_cascade(
         name=ENGINE_CASCADE,
         llm=llm,
         tts=build_tts(settings, voice_id, language),
+        tts_provider=settings.tts_provider,
         audio_in_sample_rate=CASCADE_AUDIO_IN_SAMPLE_RATE,
         before_user_aggregator=[
             SttAudioMeter(usage.add_input_audio, name=f"stt-meter-{label}"),
@@ -225,6 +275,7 @@ def build_openai_realtime(
         name=ENGINE_OPENAI_REALTIME,
         llm=llm,
         tts=build_tts(settings, voice_id, language),
+        tts_provider=settings.tts_provider,
         audio_in_sample_rate=REALTIME_AUDIO_IN_SAMPLE_RATE,
     )
 

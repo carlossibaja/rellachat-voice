@@ -30,11 +30,16 @@ TTS_FAILED = "tts_failed"
 # Characters of the provider's error kept in ``end_detail`` (the API stores up to 500)
 DETAIL_MAX_CHARS = 300
 
+# ElevenLabs closes its websocket with 1008 and ``quota_exceeded`` or "This request exceeds your
+# quota ..." as the reason, and ``invalid_api_key`` / "Invalid API key" for rejected keys.
 _QUOTA_PATTERN = re.compile(
-    r"quota_exceeded|quota exceeded|out of credits|insufficient (credits|quota)|\b402\b",
+    r"quota_exceeded|quota exceeded|exceeds your quota|out of credits"
+    r"|insufficient (credits|quota)|\b402\b",
     re.IGNORECASE,
 )
-_AUTH_PATTERN = re.compile(r"\b40[13]\b|unauthorized|forbidden|invalid api key", re.IGNORECASE)
+_AUTH_PATTERN = re.compile(
+    r"\b40[13]\b|unauthorized|forbidden|invalid[ _]api[ _]key", re.IGNORECASE
+)
 _AUTH_CATEGORIES = frozenset({ErrorCategory.AUTHENTICATION, ErrorCategory.AUTHORIZATION})
 
 
@@ -57,7 +62,7 @@ def classify_tts_error(frame: ErrorFrame, tts: Any, provider: str) -> TtsFailure
     Args:
         frame: An error the pipeline worker reported.
         tts: The call's TTS processor; errors from any other processor are ignored.
-        provider: The TTS provider's name (``cartesia``, ``azure``), for the detail.
+        provider: The TTS provider's name (``cartesia``, ``elevenlabs``), for the detail.
     """
     if tts is None or frame.processor is not tts:
         return None
