@@ -67,6 +67,7 @@ from rellachat.prompts import (
     call_started_marker,
     realtime_opening_message,
 )
+from rellachat.speech import BotSpeech, BotSpeechObserver
 from rellachat.summarizer import summarize_call, summarize_for_transfer
 from rellachat.tts_failure import classify_tts_error
 from rellachat.usage import CallUsage, UsageObserver
@@ -186,6 +187,7 @@ class VoiceCall:
         # When the last tool hold phrase was said, so lookups in a row say it once
         self._last_tool_hold_at: float | None = None
         self._tool_holds_said = 0
+        self._speech = BotSpeech()
         # The call's TTS, to tell its errors apart (see ``_on_pipeline_error``)
         self._tts: Any = None
         self._tts_provider = settings.tts_provider
@@ -350,7 +352,7 @@ class VoiceCall:
                 enable_metrics=True,
                 enable_usage_metrics=True,
             ),
-            observers=[UsageObserver(self.usage)],
+            observers=[UsageObserver(self.usage), BotSpeechObserver(self._speech)],
             # Bridged calls carry no STT/TTS activity; hang-ups end the call instead.
             idle_timeout_secs=None,
         )
@@ -510,6 +512,9 @@ class VoiceCall:
     async def _say_tool_hold(self, params: FunctionCallParams) -> None:
         """Says a short "dame un momento" when the caller waits on a lookup, once per burst of lookups."""
         if params.function_name not in HOLD_TOOLS:
+            return
+        # The agent is talking or just talked: another phrase on top sounds like it never stops
+        if self._speech.spoke_recently():
             return
         now = time.monotonic()
         if (

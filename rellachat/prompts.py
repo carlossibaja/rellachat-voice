@@ -107,6 +107,8 @@ def business_tools_section(agent: AgentConfig, *, test_mode: bool = False) -> st
         "narres lo que haces ni expliques qué estás consultando.",
         "- Las herramientas que nadie te pidió (leads, calificación, notas, etiquetas) se usan en "
         "silencio: nunca las menciones ni digas que estás guardando o revisando datos.",
+        "- Cuando llames una herramienta no digas nada en ese mismo turno: ni confirmaciones como "
+        '"perfecto", ni lo que vas a hacer. Habla solo cuando tengas el resultado.',
         "- Nunca digas que hiciste algo hasta que la herramienta responda ok. Si responde con "
         "un error, corrígelo y vuelve a intentarlo, o explícale a la persona con palabras sencillas.",
         "- No leas ids, códigos ni formatos técnicos en voz alta.",
@@ -120,6 +122,11 @@ def business_tools_section(agent: AgentConfig, *, test_mode: bool = False) -> st
                 else ""
             )
             + ". Ofrece pocas opciones de horario a la vez (dos o tres), no la lista completa."
+        )
+        lines.append(
+            "- Si no hay horarios disponibles o la agenda no tiene horario configurado, no "
+            "transfieras por eso: dile a la persona que un asesor la contactará para acordar el "
+            "horario y pregúntale qué día y hora le queda mejor."
         )
         lines.append(
             "- Antes de agendar, reprogramar o cancelar, repítele a la persona el día de la semana, "
@@ -313,7 +320,7 @@ def build_greeting(agent: AgentConfig, contact_name: str | None = None) -> str:
     return "Hola, gracias por llamar. ¿En qué te puedo ayudar?"
 
 
-HOLD_MESSAGE = "Claro, dame un momento por favor, te comunico con un asesor. No cuelgues."
+HOLD_MESSAGE = "Te comunico con un asesor, no cuelgues."
 
 NO_ADVISOR_INSTRUCTION = (
     "[Sistema] Ningún asesor contestó la transferencia. Dile a la persona, en una frase "

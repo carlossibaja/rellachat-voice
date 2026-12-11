@@ -95,3 +95,49 @@ def test_several_lookups_in_a_row_say_the_hold_phrase_once():
         assert len(spoken(llm)) == 1
 
     asyncio.run(scenario())
+
+
+def test_no_hold_phrase_right_after_the_agent_spoke():
+    async def scenario():
+        api, llm, results = FakeApi(), FakeLlm(), []
+        voice = call(api)
+        voice._speech.started()
+        voice._speech.stopped()
+        await voice._handle_business_tool(params("consultar_disponibilidad", llm, results))
+
+        assert spoken(llm) == []
+        assert results == [{"ok": True}]
+
+    asyncio.run(scenario())
+
+
+def test_no_hold_phrase_while_the_agent_is_speaking():
+    async def scenario():
+        api, llm, results = FakeApi(), FakeLlm(), []
+        voice = call(api)
+        voice._speech.started()
+        await voice._handle_business_tool(params("consultar_disponibilidad", llm, results))
+
+        assert spoken(llm) == []
+
+    asyncio.run(scenario())
+
+
+def test_the_transfer_message_does_not_repeat_the_hold_phrase():
+    from rellachat.prompts import HOLD_MESSAGE
+
+    assert "dame un momento" not in HOLD_MESSAGE.lower()
+    assert "asesor" in HOLD_MESSAGE
+
+
+def test_without_availability_the_agent_does_not_transfer_for_it():
+    from rellachat.prompts import build_system_prompt
+
+    availability = {
+        "type": "function",
+        "function": {"name": "consultar_disponibilidad", "parameters": {"type": "object"}},
+    }
+    prompt = build_system_prompt(
+        AgentConfig(name="Sofía", tools=[availability], tools_path="calls/u/tools")
+    )
+    assert "no transfieras por eso" in prompt
