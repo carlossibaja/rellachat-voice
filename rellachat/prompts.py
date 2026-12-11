@@ -56,6 +56,18 @@ MESSAGING_TOOLS = frozenset({"enviar_producto", "enviar_precios", "crear_pedido"
 
 PRODUCT_SEARCH_TOOL = "buscar_productos"
 
+# Tools the caller waits on: the call says a short hold phrase as soon as the agent starts one, so the
+# caller never sits in silence while it runs. Lead and profile tools are not here: they run unannounced.
+HOLD_TOOLS = (
+    CALENDAR_TOOLS | MESSAGING_TOOLS | {PRODUCT_SEARCH_TOOL, "listar_servicios", "enviar_archivo"}
+)
+
+TOOL_HOLD_PHRASES = (
+    "Ya te reviso, dame un momento.",
+    "Dame un momento, ya te digo.",
+    "Un segundo, ya lo miro.",
+)
+
 # Phone calls (Telnyx) have no chat behind them: nothing can be sent, everything is said
 PHONE_CALL_RULES = (
     "Esta llamada es por teléfono: no puedes enviar mensajes, enlaces, fotos ni archivos. "
@@ -89,10 +101,10 @@ def business_tools_section(agent: AgentConfig, *, test_mode: bool = False) -> st
         "- Tienes todas estas herramientas, pero úsalas solo cuando sirvan a tu propósito y a las "
         "instrucciones del negocio, o cuando la persona lo pida. Por ejemplo, un agente de atención "
         "al cliente no ofrece pedidos ni ventas si no se los piden.",
-        "- Cuando la persona pide algo que debes consultar (horarios, precios, citas), como mucho "
-        'di "dame un momento" y llama la herramienta en el mismo turno; luego responde directamente '
-        "con el dato. Nunca narres lo que haces ni expliques qué estás consultando. Si no hace falta, "
-        "no digas nada antes.",
+        "- Cuando necesites consultar algo (horarios, precios, citas, productos), llama la "
+        "herramienta de inmediato y no digas nada antes: la llamada ya le dice a la persona que "
+        "espere un momento. Cuando llegue el resultado, responde directamente con el dato. Nunca "
+        "narres lo que haces ni expliques qué estás consultando.",
         "- Las herramientas que nadie te pidió (leads, calificación, notas, etiquetas) se usan en "
         "silencio: nunca las menciones ni digas que estás guardando o revisando datos.",
         "- Nunca digas que hiciste algo hasta que la herramienta responda ok. Si responde con "

@@ -171,7 +171,7 @@ def test_the_prompt_explains_the_business_tools_and_carries_the_api_rules():
     )
 
     assert "Herramientas del negocio" in prompt
-    assert "dame un momento" in prompt
+    assert "no digas nada antes" in prompt
     assert "déjame revisar" not in prompt
     assert "nunca narres lo que haces" in prompt.lower()
     assert "sirvan a tu propósito" in prompt

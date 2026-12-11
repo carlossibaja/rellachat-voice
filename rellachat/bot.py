@@ -58,7 +58,9 @@ from rellachat.models import AdvisorUser, AgentConfig
 from rellachat.outbound import ANSWER_TIMEOUT_SECS
 from rellachat.prompts import (
     HOLD_MESSAGE,
+    HOLD_TOOLS,
     NO_ADVISOR_INSTRUCTION,
+    TOOL_HOLD_PHRASES,
     UNANSWERED_SUMMARY,
     build_greeting,
     build_system_prompt,
@@ -68,6 +70,9 @@ from rellachat.prompts import (
 from rellachat.summarizer import summarize_call, summarize_for_transfer
 from rellachat.tts_failure import classify_tts_error
 from rellachat.usage import CallUsage, UsageObserver
+
+# Lookups within this many seconds of a hold phrase do not say another one
+TOOL_HOLD_WINDOW_SECS = 8.0
 
 
 class CallState(StrEnum):
@@ -173,6 +178,9 @@ class VoiceCall:
         self._answer_timer: asyncio.Task | None = None
         self._unanswered = False
         self._cancelled = False
+        # When the last tool hold phrase was said, so lookups in a row say it once
+        self._last_tool_hold_at: float | None = None
+        self._tool_holds_said = 0
         # The call's TTS, to tell its errors apart (see ``_on_pipeline_error``)
         self._tts: Any = None
         self._tts_provider = settings.tts_provider
@@ -479,8 +487,24 @@ class VoiceCall:
     async def _handle_business_tool(self, params: FunctionCallParams) -> None:
         """Runs a business tool through the API; its result (or an error) goes back to the model."""
         arguments = params.arguments if isinstance(params.arguments, dict) else {}
+        await self._say_tool_hold(params)
         result = await self.api.run_tool(self.agent.tools_path, params.function_name, arguments)
         await params.result_callback(result)
+
+    async def _say_tool_hold(self, params: FunctionCallParams) -> None:
+        """Says a short "dame un momento" when the caller waits on a lookup, once per burst of lookups."""
+        if params.function_name not in HOLD_TOOLS:
+            return
+        now = time.monotonic()
+        if (
+            self._last_tool_hold_at is not None
+            and now - self._last_tool_hold_at < TOOL_HOLD_WINDOW_SECS
+        ):
+            return
+        self._last_tool_hold_at = now
+        phrase = TOOL_HOLD_PHRASES[self._tool_holds_said % len(TOOL_HOLD_PHRASES)]
+        self._tool_holds_said += 1
+        await params.llm.push_frame(TTSSpeakFrame(phrase))
 
     async def _handle_transfer(self, params: FunctionCallParams) -> None:
         reason = str((params.arguments or {}).get("reason") or "").strip()
