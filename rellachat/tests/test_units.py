@@ -154,6 +154,16 @@ def test_system_prompt_includes_agent_context_and_tools():
     assert "end_call" in prompt
 
 
+def test_system_prompt_makes_the_agent_speak_like_a_real_person():
+    prompt = build_system_prompt(agent()).lower()
+    assert "como una persona real" in prompt
+    assert "avancemos" in prompt  # listed as a phrase to avoid
+    assert "no hables del sistema" in prompt
+    assert "si te preguntan si eres una persona o una inteligencia artificial" in prompt
+    assert "no le pidas permiso para continuar" in prompt
+    assert "si no entendiste" in prompt
+
+
 def test_system_prompt_without_transfer_and_test_mode():
     prompt = build_system_prompt(agent(transfer_enabled=False), test_mode=True)
     assert "transfer_to_advisor" not in prompt

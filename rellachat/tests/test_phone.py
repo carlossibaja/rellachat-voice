@@ -105,10 +105,10 @@ def telnyx_messages(stream_id="st-1", call_control_id="v2:ccid-1", encoding="PCM
 
 # sha256 of the WhatsApp prompts: phone calls (P1b) left them unchanged; the concise style rules updated them
 WHATSAPP_PROMPT_SHA256 = {
-    "inbound": "745b4d182f713e667c315d2dcec32d07550d977033beaa686dd59ab44e1f7414",
-    "inbound_test": "cffeb06e6d5fa701b686bf591d3ad704cb21f808b2273377ed316964573672e6",
-    "inbound_no_transfer": "ac14daf8dc9f768157ec45a3106357f012c134ebb0c13155aa3bde95330e97c4",
-    "outbound": "c654cce48b3fe821b16c6def3085fd6f8903d692701a7b0ad95173f252ab52fa",
+    "inbound": "985a638479297a9c100e52367d2a3f03a16fbf52cabc05edca5f5d656ecd9743",
+    "inbound_test": "f3bbfcaa3d1f04e7debf7d75b883d75091bebdb5fe51c2d2e845b3d334dcb496",
+    "inbound_no_transfer": "6e4cbcc01318ab2570a5fbc49cc4e691c0865cf849d7874580704375117aac82",
+    "outbound": "07e6d6496ee23879bc46a9a4d880d118f3997b24afffb2efab524b30abfb1838",
 }
 
 
