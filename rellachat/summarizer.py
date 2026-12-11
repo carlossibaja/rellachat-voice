@@ -10,6 +10,9 @@ from rellachat.prompts import (
 )
 from rellachat.usage import CallUsage
 
+# Seconds per summary request (the SDK default is 10 minutes): the call waits on it to report ``ended``
+SUMMARY_REQUEST_TIMEOUT = 15.0
+
 
 async def _summarize(
     api_key: str, model: str, system: str, transcript: list[dict], usage: CallUsage | None
@@ -21,7 +24,7 @@ async def _summarize(
         logger.warning("ANTHROPIC_API_KEY not set; skipping summary")
         return ""
     try:
-        client = AsyncAnthropic(api_key=api_key)
+        client = AsyncAnthropic(api_key=api_key, timeout=SUMMARY_REQUEST_TIMEOUT, max_retries=1)
         response = await client.messages.create(
             model=model,
             max_tokens=400,

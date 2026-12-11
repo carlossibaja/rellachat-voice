@@ -168,8 +168,10 @@ class FakeAnthropic:
     """Stands in for AsyncAnthropic; replies with ``response`` (or raises it)."""
 
     response: object = None
+    client_options: dict = {}
 
-    def __init__(self, api_key):
+    def __init__(self, api_key, **options):
+        FakeAnthropic.client_options = options
         self.messages = self
 
     async def create(self, **kwargs):
@@ -200,6 +202,8 @@ def test_the_end_of_call_summary_adds_its_tokens_under_its_model(monkeypatch):
     )
 
     assert summary == "El cliente pidió una cita."
+    # Bounded: the SDK default would let a stalled summary hold ``ended`` for minutes
+    assert FakeAnthropic.client_options["timeout"] == summarizer.SUMMARY_REQUEST_TIMEOUT
     assert usage.to_payload()["llm"] == [
         {
             "model": "claude-haiku-5-5",

@@ -4,6 +4,7 @@ Every call is best-effort: failures are logged and never raised, so an API
 outage cannot crash a live phone call.
 """
 
+import asyncio
 from typing import Any
 
 import httpx
@@ -14,6 +15,9 @@ from rellachat.security import SECRET_HEADER
 
 # Seconds a business tool may take: the caller is waiting on the line
 TOOL_TIMEOUT = 10.0
+# Waits before retrying ``ended`` after a network error, timeout or 5xx: the web app shows the
+# call in progress until the API hears it ended
+ENDED_RETRY_DELAYS: tuple[float, ...] = (1.0, 3.0)
 
 
 class RellachatApi:
@@ -25,28 +29,42 @@ class RellachatApi:
         self._timeout = timeout
 
     async def _post(
-        self, call_uuid: str, action: str, payload: dict[str, Any] | None = None
+        self,
+        call_uuid: str,
+        action: str,
+        payload: dict[str, Any] | None = None,
+        retry_delays: tuple[float, ...] = (),
     ) -> bool:
         if not self._base_url:
             logger.warning(f"RELLACHAT_API_URL not set; skipping '{action}' for call {call_uuid}")
             return False
         url = f"{self._base_url}/voice-service/calls/{call_uuid}/{action}"
-        try:
-            async with httpx.AsyncClient(timeout=self._timeout) as client:
-                response = await client.post(
-                    url,
-                    json=payload or {},
-                    headers={SECRET_HEADER: self._secret, "Accept": "application/json"},
-                )
-            if response.status_code >= 400:
+        attempts = len(retry_delays) + 1
+        for attempt in range(1, attempts + 1):
+            if attempt > 1:
+                await asyncio.sleep(retry_delays[attempt - 2])
+            try:
+                async with httpx.AsyncClient(timeout=self._timeout) as client:
+                    response = await client.post(
+                        url,
+                        json=payload or {},
+                        headers={SECRET_HEADER: self._secret, "Accept": "application/json"},
+                    )
+            except Exception as e:
                 logger.error(
-                    f"API '{action}' for call {call_uuid} failed: {response.status_code} {response.text[:300]}"
+                    f"API '{action}' for call {call_uuid} errored (attempt {attempt}/{attempts}): {e}"
                 )
+                continue
+            if response.status_code < 400:
+                return True
+            logger.error(
+                f"API '{action}' for call {call_uuid} failed (attempt {attempt}/{attempts}): "
+                f"{response.status_code} {response.text[:300]}"
+            )
+            if response.status_code < 500:
+                # The API rejected the request itself: sending it again cannot help
                 return False
-            return True
-        except Exception as e:
-            logger.error(f"API '{action}' for call {call_uuid} errored: {e}")
-            return False
+        return False
 
     async def answered(self, call_uuid: str) -> bool:
         return await self._post(call_uuid, "answered")
@@ -83,7 +101,7 @@ class RellachatApi:
             payload["end_reason"] = end_reason
             if end_detail:
                 payload["end_detail"] = end_detail
-        return await self._post(call_uuid, "ended", payload)
+        return await self._post(call_uuid, "ended", payload, retry_delays=ENDED_RETRY_DELAYS)
 
     async def run_tool(
         self, tools_path: str | None, name: str, arguments: dict[str, Any] | None

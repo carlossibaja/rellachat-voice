@@ -73,6 +73,10 @@ from rellachat.usage import CallUsage, UsageObserver
 
 # Lookups within this many seconds of a hold phrase do not say another one
 TOOL_HOLD_WINDOW_SECS = 8.0
+# The call reports ``ended`` without a summary when it takes longer than this
+SUMMARY_TIMEOUT_SECS = 15.0
+# After ``end_call``, the graceful shutdown (farewell audio flushed) gets this long before we hang up
+END_CALL_WATCHDOG_SECS = 10.0
 
 
 class CallState(StrEnum):
@@ -178,6 +182,7 @@ class VoiceCall:
         self._answer_timer: asyncio.Task | None = None
         self._unanswered = False
         self._cancelled = False
+        self._end_call_watchdog_started = False
         # When the last tool hold phrase was said, so lookups in a row say it once
         self._last_tool_hold_at: float | None = None
         self._tool_holds_said = 0
@@ -483,6 +488,17 @@ class VoiceCall:
         )
         # Pushed after the farewell text, so the TTS audio is flushed before ending.
         await params.llm.push_frame(EndWorkerFrame(reason="end_call"))
+        if not self._end_call_watchdog_started:
+            self._end_call_watchdog_started = True
+            self._spawn(self._end_call_watchdog(END_CALL_WATCHDOG_SECS), "end-call-watchdog")
+
+    async def _end_call_watchdog(self, seconds: float) -> None:
+        """Hang up if the graceful shutdown after ``end_call`` stalls, so ``finalize`` still runs."""
+        await asyncio.sleep(seconds)
+        if self._finalized:
+            return
+        logger.warning(f"Call {self.label}: still running {seconds}s after end_call; hanging up")
+        await self._cancel_runner()
 
     async def _handle_business_tool(self, params: FunctionCallParams) -> None:
         """Runs a business tool through the API; its result (or an error) goes back to the model."""
@@ -645,6 +661,22 @@ class VoiceCall:
             logger.warning(f"Call {self.label}: usage report unavailable: {e}")
             return None
 
+    async def _summary(self) -> str:
+        """The call's summary, or empty when it takes too long: ``ended`` must not wait on it."""
+        try:
+            return await asyncio.wait_for(
+                summarize_call(
+                    self.settings.anthropic_api_key,
+                    self.settings.anthropic_model,
+                    self.transcript,
+                    usage=self.usage,
+                ),
+                timeout=SUMMARY_TIMEOUT_SECS,
+            )
+        except TimeoutError:
+            logger.warning(f"Call {self.label}: summary took over {SUMMARY_TIMEOUT_SECS}s; skipped")
+            return ""
+
     async def finalize(self) -> None:
         """Tear down both legs and report the call to the API (exactly once)."""
         if self._finalized:
@@ -661,9 +693,11 @@ class VoiceCall:
 
         if self.whatsapp and not self._remote_terminated:
             try:
-                await self.whatsapp.client._whatsapp_api.terminate_call_to_whatsapp(
+                result = await self.whatsapp.client._whatsapp_api.terminate_call_to_whatsapp(
                     self.whatsapp.call_id
                 )
+                if isinstance(result, dict) and result.get("error"):
+                    logger.warning(f"Call {self.label}: Meta terminate failed: {result['error']}")
             except Exception as e:
                 logger.warning(f"Call {self.label}: Meta terminate failed: {e}")
         await self._disconnect_media()
@@ -675,12 +709,7 @@ class VoiceCall:
             # Never answered: no conversation to summarize; the API marks it failed
             summary = UNANSWERED_SUMMARY
         else:
-            summary = await summarize_call(
-                self.settings.anthropic_api_key,
-                self.settings.anthropic_model,
-                self.transcript,
-                usage=self.usage,
-            )
+            summary = await self._summary()
         await self.api.ended(
             self.call_uuid,
             self.transcript,
