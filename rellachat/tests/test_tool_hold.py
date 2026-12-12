@@ -141,3 +141,38 @@ def test_without_availability_the_agent_does_not_transfer_for_it():
         AgentConfig(name="Sofía", tools=[availability], tools_path="calls/u/tools")
     )
     assert "no transfieras por eso" in prompt
+
+
+class AskingLlm(FakeLlm):
+    """A model that asked the caller a question in the reply that called the tool."""
+
+    def asked_caller_before_call(self, tool_call_id):
+        return tool_call_id == "call-asked"
+
+
+def test_a_silent_tool_called_after_a_question_waits_for_the_caller_to_answer():
+    # "¿Prefieres una demo…?" + crear_lead: running the model on the result would stack a
+    # second reply ("Listo. Para adaptar la demo…") before the caller answers.
+    async def scenario():
+        api, llm = FakeApi(), AskingLlm()
+        voice = call(api)
+        calls = []
+
+        async def result_callback(result, **kwargs):
+            calls.append(kwargs.get("properties"))
+
+        for call_id in ("call-asked", "call-plain"):
+            p = SimpleNamespace(
+                function_name="crear_lead",
+                arguments={},
+                llm=llm,
+                tool_call_id=call_id,
+                result_callback=result_callback,
+            )
+            await voice._handle_business_tool(p)
+
+        asked, plain = calls
+        assert asked is not None and asked.run_llm is False
+        assert plain is None
+
+    asyncio.run(scenario())

@@ -507,6 +507,14 @@ class VoiceCall:
         arguments = params.arguments if isinstance(params.arguments, dict) else {}
         await self._say_tool_hold(params)
         result = await self.api.run_tool(self.agent.tools_path, params.function_name, arguments)
+        # The reply that made the call asked the caller something: answering the result now
+        # would stack a second reply on top of the question before the caller answers it
+        asked = getattr(params.llm, "asked_caller_before_call", None)
+        if asked is not None and asked(getattr(params, "tool_call_id", None)):
+            await params.result_callback(
+                result, properties=FunctionCallResultProperties(run_llm=False)
+            )
+            return
         await params.result_callback(result)
 
     async def _say_tool_hold(self, params: FunctionCallParams) -> None:

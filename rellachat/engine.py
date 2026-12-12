@@ -49,7 +49,9 @@ from rellachat.config import (
     TTS_PROVIDER_CARTESIA,
     Settings,
 )
+from rellachat.prompts import HOLD_TOOLS
 from rellachat.realtime_turns import BargeInRealtimeLLMService
+from rellachat.spoken_text import SpokenTextGate, spoken_text_transform
 from rellachat.usage import CallUsage, SttAudioMeter
 
 # Cascade: Cartesia STT works on 16 kHz. OpenAI Realtime takes 24 kHz PCM, so the transports
@@ -162,16 +164,23 @@ def elevenlabs_voice(settings: Settings, voice_id: str | None) -> str:
     return settings.elevenlabs_voice_id
 
 
-def build_tts(settings: Settings, voice_id: str | None, language: Language) -> TTSService:
+def build_tts(
+    settings: Settings,
+    voice_id: str | None,
+    language: Language,
+    gate: SpokenTextGate | None = None,
+) -> TTSService:
     """The agent's voice in both engines, from ``TTS_PROVIDER``: Cartesia or ElevenLabs.
 
-    Either one takes the output sample rate from the pipeline (``AUDIO_OUT_SAMPLE_RATE``).
+    Either one takes the output sample rate from the pipeline (``AUDIO_OUT_SAMPLE_RATE``). What
+    it says goes through ``spoken_text_transform``: times in words, and text in ``gate`` skipped.
     """
+    tts: TTSService
     if settings.uses_elevenlabs_tts:
         # The streaming (websocket) service: audio starts while the reply is still being written
         from pipecat.services.elevenlabs.tts import ElevenLabsTTSService
 
-        return ElevenLabsTTSService(
+        tts = ElevenLabsTTSService(
             api_key=settings.elevenlabs_api_key,
             settings=ElevenLabsTTSService.Settings(
                 voice=elevenlabs_voice(settings, voice_id),
@@ -179,13 +188,16 @@ def build_tts(settings: Settings, voice_id: str | None, language: Language) -> T
                 language=language,
             ),
         )
-    return CartesiaTTSService(
-        api_key=settings.cartesia_api_key,
-        settings=CartesiaTTSService.Settings(
-            voice=voice_id or settings.cartesia_voice_id,
-            language=language,
-        ),
-    )
+    else:
+        tts = CartesiaTTSService(
+            api_key=settings.cartesia_api_key,
+            settings=CartesiaTTSService.Settings(
+                voice=voice_id or settings.cartesia_voice_id,
+                language=language,
+            ),
+        )
+    tts.add_text_transformer(spoken_text_transform(gate))
+    return tts
 
 
 def build_cascade(
@@ -268,8 +280,13 @@ def build_openai_realtime(
     """OpenAI Realtime hears the caller and writes the reply; Cartesia TTS speaks it."""
     if not settings.openai_api_key:
         raise EngineConfigError("VOICE_ENGINE=openai_realtime needs OPENAI_API_KEY")
+    # Text the model writes before a tool call: the service decides, the voice skips it
+    gate = SpokenTextGate()
     llm = BargeInRealtimeLLMService(
         interrupt_min_words=INTERRUPT_MIN_WORDS,
+        hold_tools=HOLD_TOOLS,
+        spoken_text_gate=gate,
+        language=language,
         api_key=settings.openai_api_key,
         settings=BargeInRealtimeLLMService.Settings(
             model=settings.openai_realtime_model,
@@ -282,7 +299,7 @@ def build_openai_realtime(
     return VoiceEngine(
         name=ENGINE_OPENAI_REALTIME,
         llm=llm,
-        tts=build_tts(settings, voice_id, language),
+        tts=build_tts(settings, voice_id, language, gate),
         tts_provider=settings.tts_provider,
         audio_in_sample_rate=REALTIME_AUDIO_IN_SAMPLE_RATE,
     )

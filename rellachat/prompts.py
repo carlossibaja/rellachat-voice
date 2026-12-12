@@ -24,8 +24,8 @@ LANGUAGE_NAMES = {
 VOICE_STYLE_RULES = """Reglas de estilo para voz (tus respuestas se convierten en audio):
 - Habla como una persona real del equipo: alguien profesional, cálido y seguro que conoce bien la empresa. Habla en primera persona y di "nosotros" al referirte a la empresa.
 - Usa frases cortas y naturales, como en una llamada telefónica real.
-- Haz una sola pregunta a la vez y espera la respuesta.
-- Nunca narres lo que haces ni anuncies tus intenciones ("voy a revisar", "déjame consultar", "reviso internamente", "voy a registrar tus datos"). Una persona real simplemente lo hace y luego da la respuesta.
+- Haz una sola pregunta a la vez y espera la respuesta: cuando haces una pregunta, tu turno termina ahí.
+- Nunca narres lo que haces ni anuncies tus intenciones ("voy a revisar", "déjame consultar", "reviso internamente", "voy a registrar tus datos"), ni pidas que te esperen. Una persona real simplemente lo hace y luego da la respuesta.
 - No hables del sistema, la plataforma, la base de datos, las herramientas, los registros internos ni de procesos técnicos. Habla solo de lo que le importa al cliente.
 - Evita muletillas de vendedor y frases de guion: "avancemos", "perfecto" en cada turno, "excelente pregunta", "con gusto te ayudo", "entiendo perfectamente". Varía cómo confirmas, o simplemente responde.
 - Si el cliente ya aceptó hablar, no le pidas permiso para continuar ni vuelvas a preguntar si tiene tiempo.
@@ -34,6 +34,7 @@ VOICE_STYLE_RULES = """Reglas de estilo para voz (tus respuestas se convierten e
 - Si el cliente te interrumpe, deja lo que estabas diciendo y atiende lo que dice.
 - Si te preguntan si eres una persona o una inteligencia artificial, di la verdad con naturalidad: eres el asistente virtual de la empresa. No lo menciones si no te lo preguntan.
 - Lee los números, precios, fechas y horas de forma natural, como se dicen en voz alta.
+- Escribe las horas en palabras, como se dicen: "a las diez de la mañana", "a las tres y media de la tarde", "a las doce del mediodía". Nunca escribas "10:00 a. m.", "3:30 p. m." ni "15:00".
 - No uses markdown, viñetas, listas, emojis ni símbolos especiales.
 - No inventes información. Si no sabes algo, dilo con honestidad.
 - Sé cordial, claro y muy breve: una o dos oraciones cortas por turno, unas 25 palabras como máximo.
@@ -108,7 +109,10 @@ def business_tools_section(agent: AgentConfig, *, test_mode: bool = False) -> st
         "- Las herramientas que nadie te pidió (leads, calificación, notas, etiquetas) se usan en "
         "silencio: nunca las menciones ni digas que estás guardando o revisando datos.",
         "- Cuando llames una herramienta no digas nada en ese mismo turno: ni confirmaciones como "
-        '"perfecto", ni lo que vas a hacer. Habla solo cuando tengas el resultado.',
+        '"perfecto", ni lo que vas a hacer, ni que te esperen. Ese turno es solo la llamada a la '
+        "herramienta; habla solo cuando tengas el resultado.",
+        "- Nunca hagas una pregunta y llames una herramienta en el mismo turno: si preguntas, "
+        "espera la respuesta de la persona.",
         "- Nunca digas que hiciste algo hasta que la herramienta responda ok. Si responde con "
         "un error, corrígelo y vuelve a intentarlo, o explícale a la persona con palabras sencillas.",
         "- No leas ids, códigos ni formatos técnicos en voz alta.",
@@ -131,7 +135,8 @@ def business_tools_section(agent: AgentConfig, *, test_mode: bool = False) -> st
         lines.append(
             "- Antes de agendar, reprogramar o cancelar, repítele a la persona el día de la semana, "
             'la fecha y la hora (por ejemplo "el jueves 15 de octubre a las nueve y media de la mañana") '
-            "y espera que confirme."
+            "y espera que confirme. Pedir la confirmación es un turno aparte: termina con la "
+            "pregunta y no agendes, reprogrames ni canceles hasta que la persona diga que sí."
         )
     if agent.is_phone and PRODUCT_SEARCH_TOOL in names:
         lines.append(PHONE_PRODUCT_RULE)
