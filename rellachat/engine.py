@@ -34,7 +34,6 @@ from pipecat.services.openai.realtime.events import (
     SemanticTurnDetection,
     SessionProperties,
 )
-from pipecat.services.openai.realtime.llm import OpenAIRealtimeLLMService
 from pipecat.services.tts_service import TTSService
 from pipecat.transcriptions.language import Language
 from pipecat.turns.empty_user_turn import EmptyUserTurnConfig
@@ -50,6 +49,7 @@ from rellachat.config import (
     TTS_PROVIDER_CARTESIA,
     Settings,
 )
+from rellachat.realtime_turns import BargeInRealtimeLLMService
 from rellachat.usage import CallUsage, SttAudioMeter
 
 # Cascade: Cartesia STT works on 16 kHz. OpenAI Realtime takes 24 kHz PCM, so the transports
@@ -62,6 +62,7 @@ AUDIO_OUT_SAMPLE_RATE = 24000
 LLM_MAX_TOKENS = 400
 # Words the caller must say before the agent stops talking: two, so "sí, espera" cuts it off but a single
 # word transcribed from background noise (a fan) does not. Interim transcripts count, so it stops fast.
+# Both engines: OpenAI Realtime applies it in BargeInRealtimeLLMService.
 INTERRUPT_MIN_WORDS = 2
 # Unrecognized turns in a row the agent still answers (asks to repeat) before staying quiet
 EMPTY_TURN_RECOVERIES = 3
@@ -239,7 +240,11 @@ def build_cascade(
 def realtime_session_properties(
     language: Language, eagerness: str = DEFAULT_OPENAI_REALTIME_EAGERNESS
 ) -> SessionProperties:
-    """Text-only replies, semantic VAD for the end of turn, and the caller's transcript."""
+    """Text-only replies, semantic VAD for the end of turn, and the caller's transcript.
+
+    OpenAI neither cancels the reply on speech nor answers on its own: noise would cut the agent
+    off and get answered. ``BargeInRealtimeLLMService`` does both once the speech is words.
+    """
     return SessionProperties(
         audio=AudioConfiguration(
             input=AudioInput(
@@ -247,7 +252,9 @@ def realtime_session_properties(
                     model=OPENAI_REALTIME_WHISPER_MODEL,
                     language=iso_language(language.value),
                 ),
-                turn_detection=SemanticTurnDetection(eagerness=eagerness),
+                turn_detection=SemanticTurnDetection(
+                    eagerness=eagerness, create_response=False, interrupt_response=False
+                ),
             )
         ),
         # Cartesia speaks: OpenAI never produces audio
@@ -261,9 +268,10 @@ def build_openai_realtime(
     """OpenAI Realtime hears the caller and writes the reply; Cartesia TTS speaks it."""
     if not settings.openai_api_key:
         raise EngineConfigError("VOICE_ENGINE=openai_realtime needs OPENAI_API_KEY")
-    llm = OpenAIRealtimeLLMService(
+    llm = BargeInRealtimeLLMService(
+        interrupt_min_words=INTERRUPT_MIN_WORDS,
         api_key=settings.openai_api_key,
-        settings=OpenAIRealtimeLLMService.Settings(
+        settings=BargeInRealtimeLLMService.Settings(
             model=settings.openai_realtime_model,
             system_instruction=system_prompt,
             session_properties=realtime_session_properties(
